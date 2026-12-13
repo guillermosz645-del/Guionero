@@ -45,6 +45,9 @@ button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within
 .seg button[aria-pressed=true]{background:var(--acc);color:#1d0711;font-weight:700}
 #status{margin-left:auto;padding:7px 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px;display:flex;gap:7px;align-items:center}
 #status i{width:9px;height:9px;border-radius:50%;background:#8a7f86;flex:none}
+.ibtn{width:46px;height:46px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;cursor:pointer;padding:0}
+.ibtn svg{width:22px;height:22px}
+.ibtn[aria-pressed=true]{background:#ffd34d;color:#1d1405;border-color:transparent}
 #status.ok i{background:#4ade80}#status.warn i{background:#fbbf24}#status.bad i{background:#f87171}
 </style>
 <div id="top">
@@ -53,6 +56,9 @@ button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within
     <button data-m="ar" aria-pressed="false">AR hoja</button>
     <button data-m="screen" aria-pressed="false">Pantalla</button>
   </div>
+  <button class="ibtn" id="torch" data-cam aria-label="Flash" aria-pressed="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+  </button>
   <div id="status"><i></i><span id="stxt">Lista</span></div>
 </div>
 
@@ -121,7 +127,6 @@ body.hidden #show{display:inline-flex}
     </div>
     <p class="cap" data-cam>Cámara</p>
     <div class="row" data-cam>
-      <button class="btn" id="torch" hidden>Linterna</button>
       <button class="btn" id="swap">Cambiar cámara</button>
       <button class="btn" id="fs">Pantalla completa</button>
     </div>
@@ -289,7 +294,7 @@ function detect(){
   if(!q)q=reduce(h6,4);
   if(q.length<4)return null;
   const qa=area(q);if(qa<n*.05||bsz/qa<.45)return null;
-  return q.map(([x,y])=>v2s(x,y,w));
+  return q;
 }
 function reduce(p,k){
   while(p.length>k){let mi=0,ma=Infinity;
@@ -316,19 +321,124 @@ function setPaper(q){
   let r;if(S.paper==='auto')r=side/top;else{const[a,b]=PAPERS[S.paper];r=top>side?a/b:b/a}
   PW=1000;PH=Math.round(1000*clamp(r,.3,3));layout();
 }
+/* ---------- seguimiento preciso por bordes ----------
+   Cada cuadro: predice dónde está la hoja, busca el borde real
+   en muchos puntos a lo largo de cada lado (perpendicular al lado),
+   descarta con RANSAC los puntos que no caen en línea recta (mano,
+   lápiz, sombras) y ajusta las 4 esquinas con mínimos cuadrados
+   robustos. Si un lado queda tapado, sus esquinas siguen el
+   movimiento de los demás lados. */
+const TW=480,trkC=document.createElement('canvas'),tctx=trkC.getContext('2d',{willReadFrequently:true});
+let tw=0,th=0,G=null,Q=null,Qs=null,V=[[0,0],[0,0],[0,0],[0,0]],lost=0,qual=0,paperL=180,paperSet=false;
+const DBG=/[?&]debug/.test(location.search)?(window.__dbg=[]):null;
+function grab(){
+  const vw=cam.videoWidth,vh=cam.videoHeight,w=TW,h=Math.round(TW*vh/vw);
+  if(w!==tw||h!==th){tw=w;th=h;trkC.width=w;trkC.height=h;G=new Float32Array(w*h)}
+  tctx.drawImage(cam,0,0,w,h);const d=tctx.getImageData(0,0,w,h).data;
+  for(let i=0,n=w*h;i<n;i++)G[i]=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)/256;
+}
+function I(x,y){if(!(x>=0&&y>=0&&x<tw-1&&y<th-1))return -1;
+  const xi=x|0,yi=y|0,fx=x-xi,fy=y-yi,o=yi*tw+xi;
+  return(G[o]*(1-fx)+G[o+1]*fx)*(1-fy)+(G[o+tw]*(1-fx)+G[o+tw+1]*fx)*fy}
+const toS=q=>q.map(([x,y])=>v2s(x,y,tw));
+function quadPt(q,u,w){return[(1-u)*(1-w)*q[0][0]+u*(1-w)*q[1][0]+u*w*q[2][0]+(1-u)*w*q[3][0],(1-u)*(1-w)*q[0][1]+u*(1-w)*q[1][1]+u*w*q[2][1]+(1-u)*w*q[3][1]]}
+function paperLum(q){const v=[];
+  for(let i=1;i<8;i++)for(let j=1;j<8;j++){const[x,y]=quadPt(q,i/8,j/8),l=I(x,y);if(l>=0)v.push(l)}
+  if(v.length<5)return paperL;v.sort((a,b)=>a-b);return v[Math.floor(v.length*.8)]}
+function search(q,R){
+  const cx=(q[0][0]+q[1][0]+q[2][0]+q[3][0])/4,cy=(q[0][1]+q[1][1]+q[2][1]+q[3][1])/4,sides=[],R2=Math.ceil(R)+4,prof=new Float32Array(2*R2+1);
+  const minIn=paperL*.6,minC=Math.max(10,paperL*.1);
+  for(let k=0;k<4;k++){
+    const A=q[k],B=q[(k+1)%4],L=dist(A,B)||1,ux=(B[0]-A[0])/L,uy=(B[1]-A[1])/L;
+    let nx=uy,ny=-ux;if(((A[0]+B[0])/2-cx)*nx+((A[1]+B[1])/2-cy)*ny<0){nx=-nx;ny=-ny}
+    const N=clamp(Math.round(L/5),16,72),pts=[];
+    for(let i=0;i<N;i++){
+      const t=.04+.92*(i+.5)/N,px=A[0]+t*(B[0]-A[0]),py=A[1]+t*(B[1]-A[1]);
+      for(let j=0;j<prof.length;j++)prof[j]=I(px+(j-R2)*nx,py+(j-R2)*ny);
+      let best=0,bj=-1;
+      for(let j=4;j<prof.length-4;j++){
+        if(Math.abs(j-R2)>R||prof[j-4]<0||prof[j+4]<0)continue;
+        const g=prof[j-1]-prof[j+1];if(g<=best)continue;
+        const inn=(prof[j-3]+prof[j-4])/2,ou=(prof[j+3]+prof[j+4])/2;
+        if(inn<minIn||inn-ou<minC)continue;best=g;bj=j}
+      if(bj<0||best<6)continue;
+      const gm=prof[bj-2]-prof[bj],gp=prof[bj]-prof[bj+2],den=gm-2*best+gp;
+      const off=den<0?clamp(.5*(gm-gp)/den,-.5,.5):0,d=bj-R2+off;
+      pts.push({t,d,x:px+d*nx,y:py+d*ny,w:1});
+    }
+    sides.push({k,nx,ny,N,pts,in:[]});
+  }
+  return sides;
+}
+function ransac(pts){
+  if(pts.length<6)return[];let bi=[];
+  for(let it=0;it<40;it++){
+    const a=pts[(Math.random()*pts.length)|0],b=pts[(Math.random()*pts.length)|0];if(a===b)continue;
+    const lx=b.x-a.x,ly=b.y-a.y,l=Math.hypot(lx,ly);if(l<8)continue;
+    const nx=-ly/l,ny=lx/l,inl=pts.filter(p=>Math.abs((p.x-a.x)*nx+(p.y-a.y)*ny)<1.3);
+    if(inl.length>bi.length)bi=inl}
+  return bi.length>=Math.max(6,pts.length*.3)?bi:[];
+}
+function solve(M,b){const n=b.length;
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;
+    [M[c],M[p]]=[M[p],M[c]];[b[c],b[p]]=[b[p],b[c]];if(Math.abs(M[c][c])<1e-9)return null;
+    for(let r=0;r<n;r++)if(r!==c){const f=M[r][c]/M[c][c];if(!f)continue;for(let k=c;k<n;k++)M[r][k]-=f*M[c][k];b[r]-=f*b[c]}}
+  return b.map((v,i)=>v/M[i][i]);
+}
+function coefOf(s,p){const c=new Float64Array(8),i0=2*s.k,i1=2*((s.k+1)%4);
+  c[i0]=(1-p.t)*s.nx;c[i0+1]=(1-p.t)*s.ny;c[i1]=p.t*s.nx;c[i1+1]=p.t*s.ny;return c}
+function solveD(sides){
+  const M=Array.from({length:8},()=>new Array(8).fill(0)),b=new Array(8).fill(0);
+  for(const s of sides)for(const p of s.in){if(!p.w)continue;const c=coefOf(s,p);
+    for(let r=0;r<8;r++){if(!c[r])continue;b[r]+=p.w*c[r]*p.d;for(let k=0;k<8;k++)M[r][k]+=p.w*c[r]*c[k]}}
+  /* regularizador: las esquinas sin datos se mueven como el promedio */
+  for(let r=0;r<8;r++){for(let k=0;k<8;k++)if(r%2===k%2)M[r][k]+=4*((r===k?1:0)-.25);M[r][r]+=1e-3}
+  return solve(M,b);
+}
+function track(q0,R){
+  let q=q0.map(p=>p.slice()),res=null;
+  const pl=paperLum(q);if(pl>40)paperL=pl;
+  for(const r of [R,3]){
+    const sides=search(q,r);let tot=0,used=0,good=0;
+    for(const s of sides){s.in=ransac(s.pts);tot+=s.N;used+=s.in.length;if(s.in.length)good++}
+    if(good<2||used<12)return null;
+    let x=null;
+    for(let it=0;it<3;it++){x=solveD(sides);if(!x)return null;
+      for(const s of sides)for(const p of s.in){const c=coefOf(s,p);let pr=0;for(let k=0;k<8;k++)pr+=c[k]*x[k];
+        const e=(p.d-pr)/2;p.w=Math.abs(e)<1?(1-e*e)**2:0}}
+    q=q.map((p,i)=>[p[0]+x[2*i],p[1]+x[2*i+1]]);
+    res={q,quality:used/tot,good};
+  }
+  if(convex(res.q.map(p=>p.slice())).length<4||area(res.q)<tw*th*.03)return null;
+  if(res.q.some(p=>p[0]<-tw*.6||p[0]>tw*1.6||p[1]<-th*.6||p[1]>th*1.6))return null;
+  return res;
+}
+function acquire(){
+  let q=detect();if(!q){candN=0;cand=null;return null}
+  q=order(q.map(([x,y])=>[x*tw/pw,y*th/ph]),cand);
+  candN=cand&&meanD(q,cand)<.05*diag(q)?candN+1:0;cand=q;
+  if(candN<2)return null;
+  let r=track(q,14);if(!r)return null;r=track(r.q,6)||r;
+  if(r.quality<.45||r.good<4)return null;
+  candN=0;cand=null;return r.q;
+}
+function readCode(){const f=tw/cam.videoWidth;let c=0;for(let i=0;i<7;i++)if(I((8+16*i)*f,8*f)>128)c|=1<<i;return c}
 function follow(){
-  if(S.freeze)return;
-  let q=detect();
-  if(!q){miss++;return}
-  miss=0;
-  if(!cur){q=order(q,cand);
-    candN=cand&&meanD(q,cand)<.08*diag(q)?candN+1:0;cand=q;
-    if(candN>=3){cur=q.map(p=>p.slice());out=0;setPaper(cur)}
-    return}
-  q=order(q,cur);const md=meanD(q,cur),dg=diag(cur);
-  if(md<.3*dg){out=0;const a=clamp(md/(.04*dg),.2,.85);
-    for(let i=0;i<4;i++){cur[i][0]+=a*(q[i][0]-cur[i][0]);cur[i][1]+=a*(q[i][1]-cur[i][1])}}
-  else if(++out>8){cur=q;out=0}
+  if(S.freeze||!cam.videoWidth)return;
+  grab();
+  if(Q){
+    const sp=Math.max(...V.map(v=>Math.hypot(v[0],v[1])));
+    const r=track(Q.map((p,i)=>[p[0]+V[i][0],p[1]+V[i][1]]),clamp(8+1.5*sp,8,30));
+    if(r&&r.quality>.12){V=r.q.map((p,i)=>[(p[0]-Q[i][0])*.6,(p[1]-Q[i][1])*.6]);Q=r.q;lost=0;qual=r.quality}
+    else{lost++;V=V.map(v=>[v[0]*.4,v[1]*.4]);qual=0}
+  }
+  if(!Q||lost>10){const a=acquire();if(a){Q=a;Qs=null;V=[[0,0],[0,0],[0,0],[0,0]];lost=0}}
+  if(Q){
+    if(!Qs)Qs=Q.map(p=>p.slice());
+    else for(let i=0;i<4;i++){const dx=Q[i][0]-Qs[i][0],dy=Q[i][1]-Qs[i][1],a=clamp(.3+.4*Math.hypot(dx,dy),.3,1);Qs[i][0]+=a*dx;Qs[i][1]+=a*dy}
+    cur=toS(Qs);if(!paperSet){paperSet=true;setPaper(cur)}
+  }
+  if(DBG){const f=cam.videoWidth/tw;DBG.push({c:readCode(),Q:Q&&Q.map(p=>[p[0]*f,p[1]*f]),lost})}
 }
 function outline(q,dim){
   octx.save();octx.strokeStyle=dim?'rgba(255,255,255,.55)':'rgba(255,92,138,.95)';octx.lineWidth=2;octx.setLineDash(dim?[6,6]:[]);
@@ -345,7 +455,7 @@ function status(){
   if(S.freeze&&cur){setStatus('ok','Congelado');$('hint').hidden=true;return}
   if(!cur){setStatus('warn','Buscando hoja');$('hint').hidden=false;return}
   $('hint').hidden=true;
-  if(miss>15)setStatus('warn','Hoja tapada, mantengo posición');else setStatus('ok','Siguiendo la hoja');
+  if(lost>8)setStatus('warn','Hoja tapada, mantengo posición');else setStatus('ok','Siguiendo la hoja');
 }
 
 /* ---------- ciclo ---------- */
@@ -356,7 +466,7 @@ function loop(ts){
   if(S.mode==='ar'&&stream){
     if(ts-last>30){last=ts;try{follow()}catch(e){}}
     if(cur){plane.style.visibility='visible';setPlane(cur);if(!S.freeze)outline(cur)}
-    else{plane.style.visibility='hidden';if(cand)outline(cand,true)}
+    else{plane.style.visibility='hidden';if(cand&&tw)outline(toS(cand),true)}
   }
   status();
 }
@@ -365,12 +475,38 @@ function loop(ts){
 async function startCam(){
   if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){const e=new Error('insecure');e.name='Insecure';throw e}
   if(stream)stream.getTracks().forEach(t=>t.stop());
-  stream=null;
-  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:S.facing},width:{ideal:1280},height:{ideal:720}}});
+  stream=null;torchOn=false;$('torch').setAttribute('aria-pressed','false');
+  const back=S.facing==='environment';let saved=null;
+  try{saved=back?localStorage.getItem('calcadorCam'):null}catch(e){}
+  let s=null;
+  if(saved){try{s=await openCam(saved)}catch(e){s=null}}
+  if(!s)s=await openCam(null);
+  /* algunos celulares (Samsung) abren una cámara trasera sin flash:
+     la primera vez se prueban las demás traseras hasta dar con la del flash */
+  if(back&&!saved&&!(await hasTorch(s))){
+    const curId=s.getVideoTracks()[0].getSettings().deviceId;
+    let list=[];try{list=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.deviceId!==curId&&/back|rear|tras|environment/i.test(d.label))}catch(e){}
+    const num=l=>{const m=l.match(/(\d+)/);return m?+m[1]:99};list.sort((a,b)=>num(a.label)-num(b.label));
+    if(list.length)toast('Buscando la cámara con flash…');
+    let found=null;
+    for(const d of list){if(s)s.getTracks().forEach(t=>t.stop());
+      try{const s2=await openCam(d.deviceId);if(await hasTorch(s2)){found=s2;break}s2.getTracks().forEach(t=>t.stop())}catch(e){}
+      s=null}
+    s=found||s||await openCam(null);
+  }
+  if(back){try{localStorage.setItem('calcadorCam',s.getVideoTracks()[0].getSettings().deviceId||'')}catch(e){}}
   stream=s;cam.srcObject=s;try{await cam.play()}catch(e){}
-  vtrack=s.getVideoTracks()[0];torchOn=false;$('torch').classList.remove('on');
-  const caps=vtrack.getCapabilities?vtrack.getCapabilities():{};$('torch').hidden=!caps.torch;
-  cur=null;cand=null;
+  vtrack=s.getVideoTracks()[0];
+  cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0;
+}
+function openCam(id){
+  return navigator.mediaDevices.getUserMedia({audio:false,video:Object.assign(id?{deviceId:{exact:id}}:{facingMode:{ideal:S.facing}},{width:{ideal:1280},height:{ideal:720}})});
+}
+async function hasTorch(s){
+  const t=s.getVideoTracks()[0];if(!t||!t.getCapabilities)return false;
+  cam.srcObject=s;try{await cam.play()}catch(e){}
+  for(let i=0;i<5;i++){if(t.getCapabilities().torch)return true;await new Promise(r=>setTimeout(r,120))}
+  return false;
 }
 function camError(e){
   const inFrame=self!==top;
@@ -397,7 +533,7 @@ async function setMode(m){
   document.querySelectorAll('[data-m]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
   $('screenbg').style.display=m==='screen'?'block':'none';cam.style.display=m==='screen'?'none':'block';
   if(m!=='screen'&&!stream){try{await startCam()}catch(e){toast(camError(e));setMode('screen');return}}
-  if(m==='ar'){cur=null;cand=null;candN=0}
+  if(m==='ar'){cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0}
   layout();syncUI();
 }
 document.querySelectorAll('[data-m]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.m)));
@@ -449,8 +585,17 @@ $('center').addEventListener('click',()=>{Object.assign(T[S.mode],{x:0,y:0,s:1,r
 document.querySelectorAll('[data-f]').forEach(b=>b.addEventListener('click',()=>{S.filter=b.dataset.f;applyFilter();syncUI();save()}));
 $('paper').addEventListener('change',e=>{S.paper=e.target.value;if(cur)setPaper(cur);save()});
 $('freeze').addEventListener('click',()=>{if(!cur){toast('Primero deja que encuentre la hoja');return}S.freeze=!S.freeze;syncUI();toast(S.freeze?'Posición congelada':'Siguiendo la hoja otra vez')});
-$('reset').addEventListener('click',()=>{cur=null;cand=null;candN=0;S.freeze=false;syncUI()});
-$('torch').addEventListener('click',async()=>{if(!vtrack)return;try{torchOn=!torchOn;await vtrack.applyConstraints({advanced:[{torch:torchOn}]});$('torch').classList.toggle('on',torchOn)}catch(e){torchOn=false;toast('Esta cámara no deja prender la linterna')}});
+$('reset').addEventListener('click',()=>{cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0;S.freeze=false;syncUI()});
+$('torch').addEventListener('click',async()=>{
+  if(!vtrack){toast('Primero abre la cámara');return}
+  if(S.facing!=='environment'){toast('El flash solo funciona con la cámara de atrás');return}
+  const want=!torchOn;
+  try{await vtrack.applyConstraints({advanced:[{torch:want}]});
+    const st=vtrack.getSettings?vtrack.getSettings():{};
+    if(want&&'torch' in st&&!st.torch)throw new Error('no');
+    torchOn=want;$('torch').setAttribute('aria-pressed',torchOn)}
+  catch(e){torchOn=false;$('torch').setAttribute('aria-pressed','false');toast('Chrome no deja prender el flash con esta cámara')}
+});
 $('swap').addEventListener('click',async()=>{S.facing=S.facing==='environment'?'user':'environment';try{await startCam()}catch(e){toast(camError(e))}});
 $('fs').addEventListener('click',()=>{const d=document;if(d.fullscreenElement)d.exitFullscreen().catch(()=>{});else if(d.documentElement.requestFullscreen)d.documentElement.requestFullscreen().catch(()=>toast('Pantalla completa no disponible aquí'))});
 $('moreBtn').addEventListener('click',()=>{const o=$('sheet').classList.toggle('open');$('moreBtn').setAttribute('aria-expanded',o);$('moreBtn').classList.toggle('on',o)});
