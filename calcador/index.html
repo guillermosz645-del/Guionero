@@ -152,7 +152,7 @@ body.hidden #show{display:inline-flex}
 </style>
 <div id="start">
   <div class="card">
-    <h1>Calcador AR <small style="font-size:14px;color:var(--mut);font-weight:400">v3.1</small></h1>
+    <h1>Calcador AR <small style="font-size:14px;color:var(--mut);font-weight:400">v3.2</small></h1>
     <p>Pon una imagen encima de tu hoja con la cámara y cálcala. Ya trae unas flores de ejemplo para probar.</p>
     <div id="err" hidden></div>
     <button class="btn pri" id="go">Abrir cámara</button>
@@ -165,7 +165,15 @@ body.hidden #show{display:inline-flex}
   </div>
 </div>
 
-<script src="jsfeat-min.js"></script>
+<script>
+/* auto-actualizar: si en el servidor hay una versión más nueva, recarga sin caché */
+(function(){const V='3.2';
+  fetch(location.pathname+'?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():'').then(t=>{
+    const m=t.match(/>v([\d.]+)<\/small>/);
+    if(m&&m[1]!==V&&!sessionStorage.getItem('calc-up-'+m[1])){sessionStorage.setItem('calc-up-'+m[1],1);location.replace(location.pathname+'?v='+m[1])}
+  }).catch(()=>{})})();
+</script>
+<script src="jsfeat-min.js?v=3"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
