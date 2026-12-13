@@ -29,13 +29,14 @@ button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within
 #hint{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:min(86vw,360px);text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;pointer-events:none}
 #hint b{display:block;font-size:17px;margin-bottom:4px}
 #hint span{color:var(--mut);font-size:14px}
+#hint .btn{pointer-events:auto;margin-top:10px;width:100%;white-space:normal}
 </style>
 <div id="stage">
   <video id="cam" playsinline muted autoplay></video>
   <div id="screenbg"></div>
   <div id="plane"><div id="art"><img id="pic" alt="Imagen para calcar"></div></div>
   <canvas id="ov"></canvas>
-  <div id="hint" hidden><b>Buscando la hoja…</b><span>Pon la hoja blanca sobre una mesa más oscura y que se vean sus 4 esquinas.</span></div>
+  <div id="hint" hidden><b>Buscando la hoja…</b><span>Pon la hoja blanca sobre una mesa más oscura y que se vean sus 4 esquinas.</span><button class="btn" id="anchor1">No la encuentra: anclar aquí</button></div>
 </div>
 
 <style>
@@ -124,6 +125,7 @@ body.hidden #show{display:inline-flex}
       </select>
       <button class="btn" id="freeze">Congelar</button>
       <button class="btn" id="reset">Volver a buscar hoja</button>
+      <button class="btn" id="anchor2">Anclar aquí (sin hoja)</button>
     </div>
     <p class="cap" data-cam>Cámara</p>
     <div class="row" data-cam>
@@ -146,7 +148,7 @@ body.hidden #show{display:inline-flex}
 </style>
 <div id="start">
   <div class="card">
-    <h1>Calcador AR</h1>
+    <h1>Calcador AR <small style="font-size:14px;color:var(--mut);font-weight:400">v3</small></h1>
     <p>Pon una imagen encima de tu hoja con la cámara y cálcala. Ya trae unas flores de ejemplo para probar.</p>
     <div id="err" hidden></div>
     <button class="btn pri" id="go">Abrir cámara</button>
@@ -159,6 +161,7 @@ body.hidden #show{display:inline-flex}
   </div>
 </div>
 
+<script src="jsfeat-min.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -247,7 +250,7 @@ function setPlane(q){const h=homo([[0,0],[PW,0],[PW,PH],[0,PH]],q);if(!h)return;
   plane.style.transform=`matrix3d(${h[0]},${h[3]},0,${h[6]},${h[1]},${h[4]},0,${h[7]},0,0,1,0,${h[2]},${h[5]},0,1)`}
 
 /* ---------- detección de la hoja ---------- */
-let lum,lab,stk,pw=0,ph=0;
+let lum,lab,stk,tex,mk,tI,pw=0,ph=0;
 function v2s(x,y,w){const vw=cam.videoWidth,vh=cam.videoHeight,s=Math.max(SW/vw,SH/vh),f=vw/w;return[x*f*s+(SW-vw*s)/2,y*f*s+(SH-vh*s)/2]}
 function convex(p){
   p.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
@@ -257,10 +260,10 @@ function convex(p){
   up.pop();lo.pop();return lo.concat(up);
 }
 function area(p){let a=0;for(let i=0;i<p.length;i++){const[x1,y1]=p[i],[x2,y2]=p[(i+1)%p.length];a+=x1*y2-x2*y1}return Math.abs(a)/2}
-function detect(){
+function prep(){
   const vw=cam.videoWidth,vh=cam.videoHeight;if(!vw||!vh)return null;
   const w=240,h=Math.round(240*vh/vw),n=w*h;
-  if(w!==pw||h!==ph){pw=w;ph=h;proc.width=w;proc.height=h;lum=new Uint8Array(n);lab=new Int32Array(n);stk=new Int32Array(n)}
+  if(w!==pw||h!==ph){pw=w;ph=h;proc.width=w;proc.height=h;lum=new Uint8Array(n);lab=new Int32Array(n);stk=new Int32Array(n);tex=new Float32Array(n);mk=new Uint8Array(n);tI=new Float64Array((w+1)*(h+1))}
   pctx.drawImage(cam,0,0,w,h);
   const d=pctx.getImageData(0,0,w,h).data,hist=new Uint32Array(256);
   for(let i=0;i<n;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;lum[i]=v;hist[v]++}
@@ -268,13 +271,33 @@ function detect(){
   let sB=0,wB=0,best=0,t=128;
   for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=i*hist[i];
     const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}
+  /* varios umbrales: Otsu y fracciones del blanco más brillante (mesas claras) */
+  let acc=0,P=255;for(let i=255;i>=0;i--){acc+=hist[i];if(acc>n*.03){P=i;break}}
+  const ts=[t];for(const f of [.93,.86,.78,.7]){const v=Math.round(P*f);if(ts.every(o=>Math.abs(o-v)>5))ts.push(v)}
+  /* textura local (gradiente medio 5x5): la hoja es lisa, la madera no */
+  const W1=w+1;
+  for(let y=0;y<h;y++){let run=0;for(let x=0;x<w;x++){const p=y*w+x;
+    const g=(x>0&&x<w-1&&y>0&&y<h-1)?Math.abs(lum[p+1]-lum[p-1])+Math.abs(lum[p+w]-lum[p-w]):0;
+    run+=g;tI[(y+1)*W1+x+1]=tI[y*W1+x+1]+run}}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=Math.max(0,x-2),x1=Math.min(w,x+3),y0=Math.max(0,y-2),y1=Math.min(h,y+3);
+    tex[y*w+x]=(tI[y1*W1+x1]-tI[y0*W1+x1]-tI[y1*W1+x0]+tI[y0*W1+x0])/((x1-x0)*(y1-y0))}
+  return ts;
+}
+function quadAt(t,smooth){
+  const w=pw,h=ph,n=w*h;
+  for(let i=0;i<n;i++)mk[i]=lum[i]>t&&(smooth!==2||tex[i]<6)?1:0;
+  if(smooth===1){/* apertura 7x7: corta vetas claras delgadas pegadas a la hoja */
+    const W1=w+1,R=3,cnt=(x,y,r)=>{const x0=Math.max(0,x-r),x1=Math.min(w,x+r+1),y0=Math.max(0,y-r),y1=Math.min(h,y+r+1);return tI[y1*W1+x1]-tI[y0*W1+x1]-tI[y1*W1+x0]+tI[y0*W1+x0]};
+    const integ=()=>{for(let y=0;y<h;y++){let run=0;for(let x=0;x<w;x++){run+=mk[y*w+x];tI[(y+1)*W1+x+1]=tI[y*W1+x+1]+run}}};
+    integ();for(let y=0;y<h;y++)for(let x=0;x<w;x++)mk[y*w+x]=(x>=R&&y>=R&&x<w-R&&y<h-R&&cnt(x,y,R)===49)?1:0;
+    integ();for(let y=0;y<h;y++)for(let x=0;x<w;x++)mk[y*w+x]=cnt(x,y,R)>0?1:0}
   lab.fill(0);let id=0,bid=0,bsz=0;
-  for(let i=0;i<n;i++){if(lum[i]<=t||lab[i])continue;id++;let sp=0,sz=0;stk[sp++]=i;lab[i]=id;
+  for(let i=0;i<n;i++){if(!mk[i]||lab[i])continue;id++;let sp=0,sz=0;stk[sp++]=i;lab[i]=id;
     while(sp){const p=stk[--sp];sz++;const x=p%w;
-      if(x>0&&!lab[p-1]&&lum[p-1]>t){lab[p-1]=id;stk[sp++]=p-1}
-      if(x<w-1&&!lab[p+1]&&lum[p+1]>t){lab[p+1]=id;stk[sp++]=p+1}
-      if(p>=w&&!lab[p-w]&&lum[p-w]>t){lab[p-w]=id;stk[sp++]=p-w}
-      if(p<n-w&&!lab[p+w]&&lum[p+w]>t){lab[p+w]=id;stk[sp++]=p+w}}
+      if(x>0&&!lab[p-1]&&mk[p-1]){lab[p-1]=id;stk[sp++]=p-1}
+      if(x<w-1&&!lab[p+1]&&mk[p+1]){lab[p+1]=id;stk[sp++]=p+1}
+      if(p>=w&&!lab[p-w]&&mk[p-w]){lab[p-w]=id;stk[sp++]=p-w}
+      if(p<n-w&&!lab[p+w]&&mk[p+w]){lab[p+w]=id;stk[sp++]=p+w}}
     if(sz>bsz){bsz=sz;bid=id}}
   if(bsz<n*.04)return null;
   const pts=[];
@@ -331,11 +354,85 @@ function setPaper(q){
 const TW=480,trkC=document.createElement('canvas'),tctx=trkC.getContext('2d',{willReadFrequently:true});
 let tw=0,th=0,G=null,Q=null,Qs=null,V=[[0,0],[0,0],[0,0],[0,0]],lost=0,qual=0,paperL=180,paperSet=false;
 const DBG=/[?&]debug/.test(location.search)?(window.__dbg=[]):null;
+/* puntos del plano (mesa + hoja) seguidos con flujo óptico Lucas-Kanade (jsfeat) */
+const JF=window.jsfeat||null,MAXP=240,UNIT=[[0,0],[1000,0],[1000,1000],[0,1000]];
+const pxy=new Float32Array(MAXP*2),cxy=new Float32Array(MAXP*2),pst=new Uint8Array(MAXP);
+const rp=JF&&new JF.ransac_params_t(4,2.5,.5,.995),hk=JF&&new JF.motion_model.homography2d(),Hm=JF&&new JF.matrix_t(3,3,JF.F32_t|JF.C1_t),msk=JF&&new JF.matrix_t(MAXP,1,JF.U8_t|JF.C1_t);
+let weak=0,pyrC=null,pyrP=null,hasPrev=false,pts=[],manual=false,frameN=0,pOK=false,nIn=0,sA=null,sB=null,sC=null;
 function grab(){
   const vw=cam.videoWidth,vh=cam.videoHeight,w=TW,h=Math.round(TW*vh/vw);
-  if(w!==tw||h!==th){tw=w;th=h;trkC.width=w;trkC.height=h;G=new Float32Array(w*h)}
-  tctx.drawImage(cam,0,0,w,h);const d=tctx.getImageData(0,0,w,h).data;
-  for(let i=0,n=w*h;i<n;i++)G[i]=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)/256;
+  if(w!==tw||h!==th){tw=w;th=h;trkC.width=w;trkC.height=h;G=new Float32Array(w*h);pts=[];hasPrev=false;
+    if(JF){pyrC=new JF.pyramid_t(3);pyrC.allocate(w,h,JF.U8_t|JF.C1_t);pyrP=new JF.pyramid_t(3);pyrP.allocate(w,h,JF.U8_t|JF.C1_t)}}
+  if(JF){const t=pyrC;pyrC=pyrP;pyrP=t}
+  tctx.drawImage(cam,0,0,w,h);const d=tctx.getImageData(0,0,w,h).data,u8=JF?pyrC.data[0].data:null;
+  for(let i=0,n=w*h;i<n;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)/256;G[i]=v;if(u8)u8[i]=v}
+  if(JF)pyrC.build(pyrC.data[0],true);
+}
+const inv3=m=>{const[a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=f*g-d*i,C=d*h-e*g,det=a*A+b*B+c*C;if(Math.abs(det)<1e-14)return null;
+  return[A/det,(c*h-b*i)/det,(b*f-c*e)/det,B/det,(a*i-c*g)/det,(c*d-a*f)/det,C/det,(b*g-a*h)/det,(a*e-b*d)/det]};
+const apH=(m,x,y)=>{const w=m[6]*x+m[7]*y+m[8];return[(m[0]*x+m[1]*y+m[2])/w,(m[3]*x+m[4]*y+m[5])/w]};
+function flowStep(){
+  if(!JF)return;if(!hasPrev){hasPrev=true;pts=[];return}
+  const n=Math.min(pts.length,MAXP);if(!n)return;
+  for(let i=0;i<n;i++){pxy[2*i]=cxy[2*i]=pts[i].x;pxy[2*i+1]=cxy[2*i+1]=pts[i].y}
+  JF.optical_flow_lk.track(pyrP,pyrC,pxy,cxy,n,19,20,pst,.01,.0005);
+  const keep=[];
+  for(let i=0;i<n;i++){if(!pst[i])continue;const x=cxy[2*i],y=cxy[2*i+1];if(!(x>6&&y>6&&x<tw-7&&y<th-7))continue;
+    const p=pts[i];p.x=x;p.y=y;keep.push(p)}
+  pts=keep;
+}
+/* esquinas buenas para seguir (Shi-Tomasi) en celdas libres, a media resolución */
+function seed(){
+  if(!JF||!hasPrev||frameN%2||(pts.length>MAXP*.75&&frameN%6))return;
+  const L=pyrC.data[1],w=L.cols,h=L.rows,d=L.data,W1=w+1;
+  if(!sA||sA.length!==W1*(h+1)){sA=new Float64Array(W1*(h+1));sB=new Float64Array(W1*(h+1));sC=new Float64Array(W1*(h+1))}
+  for(let y=0;y<h;y++){let ra=0,rb=0,rc=0;const o=y*w;
+    for(let x=0;x<w;x++){let ix=0,iy=0;
+      if(x>0&&x<w-1&&y>0&&y<h-1){ix=(d[o+x+1]-d[o+x-1])*.5;iy=(d[o+x+w]-d[o+x-w])*.5}
+      ra+=ix*ix;rb+=iy*iy;rc+=ix*iy;const k=(y+1)*W1+x+1;sA[k]=sA[k-W1]+ra;sB[k]=sB[k-W1]+rb;sC[k]=sC[k-W1]+rc}}
+  const cs=10,gw=Math.ceil(w/cs),gh=Math.ceil(h/cs),occ=new Uint8Array(gw*gh),r=3,cand=[];
+  for(const p of pts)occ[clamp((p.y/2/cs)|0,0,gh-1)*gw+clamp((p.x/2/cs)|0,0,gw-1)]=1;
+  const box=(S,x,y)=>S[(y+r+1)*W1+x+r+1]-S[(y-r)*W1+x+r+1]-S[(y+r+1)*W1+x-r]+S[(y-r)*W1+x-r];
+  for(let gy=0;gy<gh;gy++)for(let gx=0;gx<gw;gx++){if(occ[gy*gw+gx])continue;
+    if(DBG&&gy*cs*2<26*tw/cam.videoWidth&&gx*cs*2<130*tw/cam.videoWidth)continue;
+    let best=0,bx=0,by=0;const y1=Math.min(h-r-3,gy*cs+cs),x1=Math.min(w-r-3,gx*cs+cs);
+    for(let y=Math.max(r+3,gy*cs);y<y1;y++)for(let x=Math.max(r+3,gx*cs);x<x1;x++){
+      const a=box(sA,x,y),b=box(sB,x,y),c=box(sC,x,y),l=(a+b-Math.sqrt((a-b)*(a-b)+4*c*c))/2;if(l>best){best=l;bx=x;by=y}}
+    if(best>150)cand.push([best,bx,by])}
+  cand.sort((a,b)=>b[0]-a[0]);
+  for(const c of cand){if(pts.length>=MAXP)break;pts.push({x:c[1]*2+.5,y:c[2]*2+.5,u:undefined,v:0,age:0,bad:0})}
+}
+/* pose del plano a partir de los puntos: homografía robusta (RANSAC) plano -> imagen */
+function pointPose(){
+  if(!JF)return null;
+  let use=pts.filter(p=>p.u!==undefined&&p.age>=3);
+  if(use.length<12)use=pts.filter(p=>p.u!==undefined);/* arranque: aún no hay puntos veteranos */
+  if(use.length<12)return null;
+  const fr=use.map(p=>({x:p.u,y:p.v})),to=use.map(p=>({x:p.x,y:p.y}));
+  if(!JF.motion_estimator.ransac(rp,hk,fr,to,use.length,Hm,msk,300))return null;
+  let m=Array.from(Hm.data);
+  for(let it=0;it<2;it++){const fi=[],ti=[];
+    for(let i=0;i<use.length;i++){const[x,y]=apH(m,fr[i].x,fr[i].y);if((x-to[i].x)**2+(y-to[i].y)**2<(it?2.25:5)){fi.push(fr[i]);ti.push(to[i])}}
+    if(fi.length<Math.max(10,use.length*.3))return null;
+    hk.run(fi,ti,Hm,fi.length);m=Array.from(Hm.data);
+    if(it){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const p of ti){x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y)}
+      if((x1-x0)*(y1-y0)<tw*th*.06)return null;nIn=fi.length}}
+  return m.every(isFinite)?m:null;
+}
+function saneQ(q){if(q.some(p=>!isFinite(p[0])||!isFinite(p[1])||p[0]<-2*tw||p[0]>3*tw||p[1]<-2*th||p[1]>3*th))return false;
+  const a=area(q);return a>tw*th*.02&&a<tw*th*6&&convex(q.map(p=>p.slice())).length===4}
+/* mantiene el mapa de puntos coherente con la pose final del cuadro */
+function book(re,ok){
+  const h=homo(UNIT,Q);if(!h)return;const m=[...h,1],mi=inv3(m);if(!mi)return;
+  const keep=[];
+  for(const p of pts){
+    if(p.u===undefined||(!ok&&lost>5)){[p.u,p.v]=apH(mi,p.x,p.y);p.age=p.u===undefined?0:p.age;p.bad=0;keep.push(p);continue}
+    if(!ok){keep.push(p);continue}
+    const[x,y]=apH(m,p.u,p.v),e=Math.hypot(x-p.x,y-p.y);
+    if(e<2){p.age++;p.bad=0;if(re)[p.u,p.v]=apH(mi,p.x,p.y)}
+    else if(e>6||p.age<3||++p.bad>=2)continue;
+    keep.push(p)}
+  pts=keep;
 }
 function I(x,y){if(!(x>=0&&y>=0&&x<tw-1&&y<th-1))return -1;
   const xi=x|0,yi=y|0,fx=x-xi,fy=y-yi,o=yi*tw+xi;
@@ -346,7 +443,7 @@ function paperLum(q){const v=[];
   for(let i=1;i<8;i++)for(let j=1;j<8;j++){const[x,y]=quadPt(q,i/8,j/8),l=I(x,y);if(l>=0)v.push(l)}
   if(v.length<5)return paperL;v.sort((a,b)=>a-b);return v[Math.floor(v.length*.8)]}
 function search(q,R){
-  const cx=(q[0][0]+q[1][0]+q[2][0]+q[3][0])/4,cy=(q[0][1]+q[1][1]+q[2][1]+q[3][1])/4,sides=[],R2=Math.ceil(R)+4,prof=new Float32Array(2*R2+1);
+  const cx=(q[0][0]+q[1][0]+q[2][0]+q[3][0])/4,cy=(q[0][1]+q[1][1]+q[2][1]+q[3][1])/4,sides=[],R2=Math.ceil(R)+8,prof=new Float32Array(2*R2+1);
   const minIn=paperL*.6,minC=Math.max(10,paperL*.1);
   for(let k=0;k<4;k++){
     const A=q[k],B=q[(k+1)%4],L=dist(A,B)||1,ux=(B[0]-A[0])/L,uy=(B[1]-A[1])/L;
@@ -356,11 +453,13 @@ function search(q,R){
       const t=.04+.92*(i+.5)/N,px=A[0]+t*(B[0]-A[0]),py=A[1]+t*(B[1]-A[1]);
       for(let j=0;j<prof.length;j++)prof[j]=I(px+(j-R2)*nx,py+(j-R2)*ny);
       let best=0,bj=-1;
-      for(let j=4;j<prof.length-4;j++){
-        if(Math.abs(j-R2)>R||prof[j-4]<0||prof[j+4]<0)continue;
+      for(let j=4;j<prof.length-8;j++){
+        if(Math.abs(j-R2)>R||prof[j-4]<0||prof[j+8]<0)continue;
         const g=prof[j-1]-prof[j+1];if(g<=best)continue;
         const inn=(prof[j-3]+prof[j-4])/2,ou=(prof[j+3]+prof[j+4])/2;
-        if(inn<minIn||inn-ou<minC)continue;best=g;bj=j}
+        if(inn<minIn||inn-ou<minC)continue;
+        /* más afuera tampoco debe haber papel: descarta trazos de lápiz paralelos a la orilla */
+        if(inn-(prof[j+6]+prof[j+7]+prof[j+8])/3<minC)continue;best=g;bj=j}
       if(bj<0||best<6)continue;
       const gm=prof[bj-2]-prof[bj],gp=prof[bj]-prof[bj+2],den=gm-2*best+gp;
       const off=den<0?clamp(.5*(gm-gp)/den,-.5,.5):0,d=bj-R2+off;
@@ -387,59 +486,104 @@ function solve(M,b){const n=b.length;
 }
 function coefOf(s,p){const c=new Float64Array(8),i0=2*s.k,i1=2*((s.k+1)%4);
   c[i0]=(1-p.t)*s.nx;c[i0+1]=(1-p.t)*s.ny;c[i1]=p.t*s.nx;c[i1+1]=p.t*s.ny;return c}
-function solveD(sides){
+function solveD(sides,prior){
   const M=Array.from({length:8},()=>new Array(8).fill(0)),b=new Array(8).fill(0);
   for(const s of sides)for(const p of s.in){if(!p.w)continue;const c=coefOf(s,p);
     for(let r=0;r<8;r++){if(!c[r])continue;b[r]+=p.w*c[r]*p.d;for(let k=0;k<8;k++)M[r][k]+=p.w*c[r]*c[k]}}
   /* regularizador: las esquinas sin datos se mueven como el promedio */
-  for(let r=0;r<8;r++){for(let k=0;k<8;k++)if(r%2===k%2)M[r][k]+=4*((r===k?1:0)-.25);M[r][r]+=1e-3}
+  /* con puntos: las esquinas sin datos se quedan donde dicen los puntos */
+  if(prior)for(let r=0;r<8;r++)M[r][r]+=1.5;
+  else for(let r=0;r<8;r++){for(let k=0;k<8;k++)if(r%2===k%2)M[r][k]+=4*((r===k?1:0)-.25);M[r][r]+=1e-3}
   return solve(M,b);
 }
-function track(q0,R){
+function track(q0,R,prior){
   let q=q0.map(p=>p.slice()),res=null;
   const pl=paperLum(q);if(pl>40)paperL=pl;
   for(const r of [R,3]){
     const sides=search(q,r);let tot=0,used=0,good=0;
     for(const s of sides){s.in=ransac(s.pts);tot+=s.N;used+=s.in.length;if(s.in.length)good++}
-    if(good<2||used<12)return null;
+    if(good<(prior?1:2)||used<(prior?8:12))return null;
     let x=null;
-    for(let it=0;it<3;it++){x=solveD(sides);if(!x)return null;
+    for(let it=0;it<3;it++){x=solveD(sides,prior);if(!x)return null;
       for(const s of sides)for(const p of s.in){const c=coefOf(s,p);let pr=0;for(let k=0;k<8;k++)pr+=c[k]*x[k];
         const e=(p.d-pr)/2;p.w=Math.abs(e)<1?(1-e*e)**2:0}}
     q=q.map((p,i)=>[p[0]+x[2*i],p[1]+x[2*i+1]]);
-    res={q,quality:used/tot,good};
+    res={q,quality:used/tot,good,minSide:Math.min(...sides.map(s=>s.in.length/s.N))};
   }
   if(convex(res.q.map(p=>p.slice())).length<4||area(res.q)<tw*th*.03)return null;
   if(res.q.some(p=>p[0]<-tw*.6||p[0]>tw*1.6||p[1]<-th*.6||p[1]>th*1.6))return null;
   return res;
 }
+function aspectOK(q){
+  if(S.paper==='auto')return true;
+  const top=(dist(q[0],q[1])+dist(q[3],q[2]))/2,side=(dist(q[1],q[2])+dist(q[0],q[3]))/2,r=Math.max(top,side)/Math.min(top,side),[a,b]=PAPERS[S.paper],e=b/a;
+  return r>e*.8&&r<e*1.25;
+}
+/* busca la hoja: prueba cada umbral, verifica los 4 lados con el seguidor de bordes
+   y se queda con el mejor; exige que se repita en 3 intentos seguidos */
 function acquire(){
-  let q=detect();if(!q){candN=0;cand=null;return null}
-  q=order(q.map(([x,y])=>[x*tw/pw,y*th/ph]),cand);
-  candN=cand&&meanD(q,cand)<.05*diag(q)?candN+1:0;cand=q;
+  const ts=prep();if(!ts){candN=0;cand=null;return null}
+  let best=null;
+  for(const sm of [0,1,2])for(const t of ts){let q=quadAt(t,sm);if(!q)continue;
+    q=order(q.map(([x,y])=>[x*tw/pw,y*th/ph]));
+    let r=track(q,20);if(DBG)window.__acq=(window.__acq||[]).concat([[frameN,sm,t,r&&[r.good,+r.minSide.toFixed(2),+r.quality.toFixed(2),aspectOK(r.q)],q.map(p=>p.map(Math.round))]]).slice(-12);if(!r)continue;for(let k=0;k<4&&r.good<4;k++){const r2=track(r.q,16);if(!r2)break;r=r2}r=track(r.q,6)||r;
+    if(r.good<4||r.minSide<.35||r.quality<.5||!aspectOK(r.q))continue;
+    if(!best||r.quality>best.quality)best=r}
+  if(!best){candN=0;cand=null;return null}
+  const q=order(best.q,cand);
+  candN=cand&&meanD(q,cand)<.04*diag(q)?candN+1:0;cand=q;
   if(candN<2)return null;
-  let r=track(q,14);if(!r)return null;r=track(r.q,6)||r;
-  if(r.quality<.45||r.good<4)return null;
-  candN=0;cand=null;return r.q;
+  candN=0;cand=null;return q;
 }
 function readCode(){const f=tw/cam.videoWidth;let c=0;for(let i=0;i<7;i++)if(I((8+16*i)*f,8*f)>128)c|=1<<i;return c}
 function follow(){
   if(S.freeze||!cam.videoWidth)return;
-  grab();
+  grab();frameN++;flowStep();
+  let ok=false,re=false,conf=false;
   if(Q){
-    const sp=Math.max(...V.map(v=>Math.hypot(v[0],v[1])));
-    const r=track(Q.map((p,i)=>[p[0]+V[i][0],p[1]+V[i][1]]),clamp(8+1.5*sp,8,30));
-    if(r&&r.quality>.12){V=r.q.map((p,i)=>[(p[0]-Q[i][0])*.6,(p[1]-Q[i][1])*.6]);Q=r.q;lost=0;qual=r.quality}
+    let pred=null;pOK=false;
+    const m=pointPose();
+    if(m){const c=UNIT.map(u=>apH(m,u[0],u[1]));if(saneQ(c)&&meanD(c,Q)<.25*diag(Q)){pred=c;pOK=true}}
+    let nq=null,r=null;
+    if(!manual){
+      r=pOK?track(pred,5,true):null;
+      if(!r||r.good<3){
+        const sp=Math.max(...V.map(v=>Math.hypot(v[0],v[1])));
+        const r2=track(Q.map((p,i)=>[p[0]+V[i][0],p[1]+V[i][1]]),clamp(8+1.5*sp,8,30),false);
+        if(r2&&r2.quality>.12&&(!pOK||(r2.good>=3&&r2.good>(r?r.good:0)))){r=r2;pred=null}
+      }
+      /* cada ~0.7 s: revisión amplia solo con bordes por si quedó enganchada unos pixeles mal */
+      if(r&&pred&&frameN%20===0){const rw=track(r.q,14,false);if(rw&&rw.good===4&&rw.minSide>.4&&Math.max(...rw.q.map((p,i)=>dist(p,r.q[i])))>2){r=rw;pred=null}}
+      if(r){conf=r.good>=3;nq=r.q;qual=r.quality;re=r.good>=3&&(!pred||Math.max(...nq.map((p,i)=>dist(p,pred[i])))>1.2)}
+      else if(pOK){nq=pred;qual=0}
+    }else if(pOK)nq=pred;
+    if(nq){V=nq.map((p,i)=>[(p[0]-Q[i][0])*.6,(p[1]-Q[i][1])*.6]);Q=nq;lost=0;ok=true}
     else{lost++;V=V.map(v=>[v[0]*.4,v[1]*.4]);qual=0}
   }
-  if(!Q||lost>10){const a=acquire();if(a){Q=a;Qs=null;V=[[0,0],[0,0],[0,0],[0,0]];lost=0}}
+  weak=conf?0:weak+1;
+  /* sin hoja, perdida, o bordes sin confirmar desde hace rato: vuelve a buscarla */
+  if(!manual&&(!Q||lost>10||(weak>=10&&frameN%3===0))){const a=(Q&&lost<=10)||frameN%2?acquire():null;if(a&&(!Q||lost>10||Math.max(...a.map((p,i)=>dist(p,Q[i])))>3)){const jump=!Q||lost>10;Q=a;if(jump)Qs=null;weak=0;V=[[0,0],[0,0],[0,0],[0,0]];lost=0;ok=true;for(const p of pts){p.u=undefined;p.age=0}}}
   if(Q){
+    book(re,ok);
     if(!Qs)Qs=Q.map(p=>p.slice());
     else for(let i=0;i<4;i++){const dx=Q[i][0]-Qs[i][0],dy=Q[i][1]-Qs[i][1],a=clamp(.3+.4*Math.hypot(dx,dy),.3,1);Qs[i][0]+=a*dx;Qs[i][1]+=a*dy}
     cur=toS(Qs);if(!paperSet){paperSet=true;setPaper(cur)}
   }
-  if(DBG){const f=cam.videoWidth/tw;DBG.push({c:readCode(),Q:Q&&Q.map(p=>[p[0]*f,p[1]*f]),lost})}
+  seed();
+  if(DBG){const f=cam.videoWidth/tw;DBG.push({c:readCode(),Q:Q&&Q.map(p=>[p[0]*f,p[1]*f]),lost,n:pts.length,pOK,nIn})}
 }
+/* ancla la imagen a la mesa sin necesitar ver las orillas de la hoja */
+function anchorHere(){
+  if(!tw||!JF){toast('Espera a que abra la cámara');return}
+  const vw=cam.videoWidth,vh=cam.videoHeight,sc=Math.max(SW/vw,SH/vh),f=tw/vw,visW=SW/sc*f,visH=SH/sc*f;
+  const[a,b]=PAPERS[S.paper]||PAPERS.carta,r=visH>=visW?b/a:a/b;
+  let w=visW*.8,h=w*r;if(h>visH*.8){h=visH*.8;w=h/r}
+  const x0=(tw-w)/2,y0=(th-h)/2;
+  Q=[[x0,y0],[x0+w,y0],[x0+w,y0+h],[x0,y0+h]];Qs=null;V=[[0,0],[0,0],[0,0],[0,0]];lost=0;manual=true;paperSet=false;S.freeze=false;
+  for(const p of pts){p.u=undefined;p.age=0}
+  syncUI();toast('Anclado a la mesa. Mueve la imagen con el dedo.');
+}
+function resetAR(){cur=null;Q=null;Qs=null;paperSet=false;manual=false;cand=null;candN=0;lost=0}
 function outline(q,dim){
   octx.save();octx.strokeStyle=dim?'rgba(255,255,255,.55)':'rgba(255,92,138,.95)';octx.lineWidth=2;octx.setLineDash(dim?[6,6]:[]);
   octx.beginPath();q.forEach((p,i)=>i?octx.lineTo(p[0],p[1]):octx.moveTo(p[0],p[1]));octx.closePath();octx.stroke();
@@ -455,7 +599,7 @@ function status(){
   if(S.freeze&&cur){setStatus('ok','Congelado');$('hint').hidden=true;return}
   if(!cur){setStatus('warn','Buscando hoja');$('hint').hidden=false;return}
   $('hint').hidden=true;
-  if(lost>8)setStatus('warn','Hoja tapada, mantengo posición');else setStatus('ok','Siguiendo la hoja');
+  if(lost>8)setStatus('warn',manual?'Pocos detalles, mantengo posición':'Hoja tapada, mantengo posición');else setStatus('ok',manual?'Anclado a la mesa':'Siguiendo la hoja');
 }
 
 /* ---------- ciclo ---------- */
@@ -464,7 +608,7 @@ function loop(ts){
   requestAnimationFrame(loop);
   octx.clearRect(0,0,SW,SH);
   if(S.mode==='ar'&&stream){
-    if(ts-last>30){last=ts;try{follow()}catch(e){}}
+    if(ts-last>30){last=ts;try{follow()}catch(e){if(DBG&&!window.__e){window.__e=1;console.log("ERR "+e.stack)}}}
     if(cur){plane.style.visibility='visible';setPlane(cur);if(!S.freeze)outline(cur)}
     else{plane.style.visibility='hidden';if(cand&&tw)outline(toS(cand),true)}
   }
@@ -497,7 +641,7 @@ async function startCam(){
   if(back){try{localStorage.setItem('calcadorCam',s.getVideoTracks()[0].getSettings().deviceId||'')}catch(e){}}
   stream=s;cam.srcObject=s;try{await cam.play()}catch(e){}
   vtrack=s.getVideoTracks()[0];
-  cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0;
+  resetAR();hasPrev=false;
 }
 function openCam(id){
   return navigator.mediaDevices.getUserMedia({audio:false,video:Object.assign(id?{deviceId:{exact:id}}:{facingMode:{ideal:S.facing}},{width:{ideal:1280},height:{ideal:720}})});
@@ -533,7 +677,7 @@ async function setMode(m){
   document.querySelectorAll('[data-m]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
   $('screenbg').style.display=m==='screen'?'block':'none';cam.style.display=m==='screen'?'none':'block';
   if(m!=='screen'&&!stream){try{await startCam()}catch(e){toast(camError(e));setMode('screen');return}}
-  if(m==='ar'){cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0}
+  if(m==='ar')resetAR();
   layout();syncUI();
 }
 document.querySelectorAll('[data-m]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.m)));
@@ -585,7 +729,8 @@ $('center').addEventListener('click',()=>{Object.assign(T[S.mode],{x:0,y:0,s:1,r
 document.querySelectorAll('[data-f]').forEach(b=>b.addEventListener('click',()=>{S.filter=b.dataset.f;applyFilter();syncUI();save()}));
 $('paper').addEventListener('change',e=>{S.paper=e.target.value;if(cur)setPaper(cur);save()});
 $('freeze').addEventListener('click',()=>{if(!cur){toast('Primero deja que encuentre la hoja');return}S.freeze=!S.freeze;syncUI();toast(S.freeze?'Posición congelada':'Siguiendo la hoja otra vez')});
-$('reset').addEventListener('click',()=>{cur=null;Q=null;Qs=null;paperSet=false;cand=null;candN=0;S.freeze=false;syncUI()});
+$('reset').addEventListener('click',()=>{resetAR();S.freeze=false;syncUI()});
+for(const id of ['anchor1','anchor2']){$(id).addEventListener('pointerdown',e=>e.stopPropagation());$(id).addEventListener('click',anchorHere)}
 $('torch').addEventListener('click',async()=>{
   if(!vtrack){toast('Primero abre la cámara');return}
   if(S.facing!=='environment'){toast('El flash solo funciona con la cámara de atrás');return}
