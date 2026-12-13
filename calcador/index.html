@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Calcador AR</title>
+<meta name="theme-color" content="#0e0b10">
+<style>
+:root{color-scheme:dark;--bg:#0e0b10;--ink:#fbf5f8;--mut:#c9b8c1;--acc:#ff5c8a;--panel:rgba(20,14,19,.9);--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-mode="fixed">
+
+<style>
+#stage{position:fixed;inset:0;overflow:hidden;background:#000;touch-action:none}
+#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#screenbg{position:absolute;inset:0;background:#fff;display:none}
+#plane{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none}
+#art{position:absolute;left:50%;top:50%;transform-origin:50% 50%}
+#art img{display:block;width:100%;height:100%;user-select:none;-webkit-user-drag:none}
+#art.grid::after{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,92,138,.75) 1px,transparent 1px),linear-gradient(90deg,rgba(255,92,138,.75) 1px,transparent 1px);background-size:25% 25%;outline:1px solid rgba(255,92,138,.75)}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#hint{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:min(86vw,360px);text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;pointer-events:none}
+#hint b{display:block;font-size:17px;margin-bottom:4px}
+#hint span{color:var(--mut);font-size:14px}
+</style>
+<div id="stage">
+  <video id="cam" playsinline muted autoplay></video>
+  <div id="screenbg"></div>
+  <div id="plane"><div id="art"><img id="pic" alt="Imagen para calcar"></div></div>
+  <canvas id="ov"></canvas>
+  <div id="hint" hidden><b>Buscando la hoja…</b><span>Pon la hoja blanca sobre una mesa más oscura y que se vean sus 4 esquinas.</span></div>
+</div>
+
+<style>
+#top{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 12px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:linear-gradient(rgba(0,0,0,.6),transparent)}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{border:0;background:none;padding:0 14px;min-height:40px;border-radius:999px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--acc);color:#1d0711;font-weight:700}
+#status{margin-left:auto;padding:7px 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px;display:flex;gap:7px;align-items:center}
+#status i{width:9px;height:9px;border-radius:50%;background:#8a7f86;flex:none}
+#status.ok i{background:#4ade80}#status.warn i{background:#fbbf24}#status.bad i{background:#f87171}
+</style>
+<div id="top">
+  <div class="seg" role="group" aria-label="Modo">
+    <button data-m="fixed" aria-pressed="true">Fija</button>
+    <button data-m="ar" aria-pressed="false">AR hoja</button>
+    <button data-m="screen" aria-pressed="false">Pantalla</button>
+  </div>
+  <div id="status"><i></i><span id="stxt">Lista</span></div>
+</div>
+
+<style>
+#sheet{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(env(safe-area-inset-bottom) + 12px);background:var(--panel);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--line);border-radius:20px 20px 0 0;max-height:64dvh;overflow:auto}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.on{background:var(--acc);color:#1d0711;border-color:transparent;font-weight:700}
+.btn.pri{background:var(--acc);color:#1d0711;border:0;font-weight:700}
+.btn svg{width:18px;height:18px;flex:none}
+.sl{display:grid;grid-template-columns:6.2em minmax(0,1fr) 3.2em;align-items:center;gap:8px;min-height:44px;flex:1 1 220px}
+.sl output{text-align:right;color:var(--mut);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px;margin:0}
+select{min-height:44px;border-radius:12px;border:1px solid var(--line);background:#231a21;padding:0 10px;font-size:16px}
+#more{display:none;margin-top:10px;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+#sheet.open #more{display:grid}
+.cap{font-size:13px;color:var(--mut);margin:2px 0 -2px}
+body:not([data-mode=ar]) [data-ar]{display:none!important}
+body[data-mode=screen] [data-cam]{display:none!important}
+#show{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom) + 12px);display:none;background:var(--panel)}
+body.hidden #sheet,body.hidden #top{display:none}
+body.hidden #show{display:inline-flex}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 150px);transform:translateX(-50%);background:#fff;color:#1d0711;padding:10px 14px;border-radius:12px;font-weight:600;max-width:90vw;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+</style>
+<div id="sheet">
+  <div class="row">
+    <label class="btn pri" for="file">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>
+      Imagen
+    </label>
+    <input id="file" type="file" accept="image/*" hidden>
+    <label class="sl"><span>Opacidad</span><input id="op" type="range" min="5" max="100" value="50"><output id="opv">50%</output></label>
+    <button class="btn" id="moreBtn" aria-expanded="false">Ajustes</button>
+    <button class="btn" id="hide" aria-label="Ocultar controles">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.1 6.1A17 17 0 0 0 2 12s4 7 10 7a9.7 9.7 0 0 0 5.9-2.1"/></svg>
+    </button>
+  </div>
+  <div id="more">
+    <label class="sl"><span>Tamaño</span><input id="sz" type="range" min="5" max="400" value="100"><output id="szv">100%</output></label>
+    <label class="sl"><span>Rotación</span><input id="rot" type="range" min="-180" max="180" value="0"><output id="rotv">0°</output></label>
+    <div class="row">
+      <button class="btn" id="flip">Espejo</button>
+      <button class="btn" id="grid">Cuadrícula</button>
+      <button class="btn" id="lockImg">Fijar imagen</button>
+      <button class="btn" id="center">Centrar</button>
+    </div>
+    <p class="cap">Filtro de la imagen</p>
+    <div class="row">
+      <div class="seg" role="group" aria-label="Filtro" id="filt">
+        <button data-f="orig" aria-pressed="true">Original</button>
+        <button data-f="bw" aria-pressed="false">B/N</button>
+        <button data-f="lines" aria-pressed="false">Solo líneas</button>
+      </div>
+    </div>
+    <label class="sl" id="sensRow" hidden><span>Detalle</span><input id="sens" type="range" min="0" max="100" value="50"><output id="sensv">50</output></label>
+    <p class="cap" data-ar>Seguimiento de la hoja</p>
+    <div class="row" data-ar>
+      <select id="paper" aria-label="Tamaño de hoja">
+        <option value="carta">Hoja carta</option>
+        <option value="a4">Hoja A4</option>
+        <option value="auto">Medida automática</option>
+      </select>
+      <button class="btn" id="freeze">Congelar</button>
+      <button class="btn" id="reset">Volver a buscar hoja</button>
+    </div>
+    <p class="cap" data-cam>Cámara</p>
+    <div class="row" data-cam>
+      <button class="btn" id="torch" hidden>Linterna</button>
+      <button class="btn" id="swap">Cambiar cámara</button>
+      <button class="btn" id="fs">Pantalla completa</button>
+    </div>
+  </div>
+</div>
+<button class="btn" id="show" aria-label="Mostrar controles">Controles</button>
+<div id="toast" role="status"></div>
+
+<style>
+#start{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:radial-gradient(120% 80% at 50% 0%,#5a1630 0%,#0e0b10 60%)}
+#start .card{width:min(100%,420px)}
+#start h1{font-size:40px;line-height:1.05;margin:0 0 10px}
+#start p{color:var(--mut);margin:0 0 18px;font-size:16px}
+#start .btn{width:100%;margin-bottom:10px;min-height:52px;font-size:16px}
+#err{color:#fecaca;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px}
+#start ul{margin:6px 0 0;padding-left:18px;color:var(--mut);font-size:14px}
+</style>
+<div id="start">
+  <div class="card">
+    <h1>Calcador AR</h1>
+    <p>Pon una imagen encima de tu hoja con la cámara y cálcala. Ya trae unas flores de ejemplo para probar.</p>
+    <div id="err" hidden></div>
+    <button class="btn pri" id="go">Abrir cámara</button>
+    <button class="btn" id="noCam">Usar sin cámara (hoja sobre la pantalla)</button>
+    <ul>
+      <li><b>Fija:</b> celular quieto sobre un vaso o libros.</li>
+      <li><b>AR hoja:</b> la imagen se pega a la hoja aunque muevas el celular.</li>
+      <li><b>Pantalla:</b> pones el papel encima de la pantalla y calcas.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const stage=$('stage'),cam=$('cam'),plane=$('plane'),art=$('art'),pic=$('pic'),ov=$('ov'),octx=ov.getContext('2d');
+const proc=document.createElement('canvas'),pctx=proc.getContext('2d',{willReadFrequently:true});
+const PAPERS={carta:[8.5,11],a4:[210,297]};
+const S={mode:'fixed',op:.5,filter:'orig',sens:50,grid:false,flip:false,paper:'carta',lockImg:false,freeze:false,facing:'environment'};
+try{const s=JSON.parse(localStorage.getItem('calcadorAR')||'{}');for(const k of ['op','filter','sens','grid','paper'])if(k in s)S[k]=s[k]}catch(e){}
+const save=()=>{try{localStorage.setItem('calcadorAR',JSON.stringify({op:S.op,filter:S.filter,sens:S.sens,grid:S.grid,paper:S.paper}))}catch(e){}};
+const T={fixed:{x:0,y:0,s:1,r:0},ar:{x:0,y:0,s:1,r:0},screen:{x:0,y:0,s:1,r:0}};
+let stream=null,vtrack=null,torchOn=false,wake=null,started=false;
+let SW=innerWidth,SH=innerHeight,dpr=1;
+let imgW=1,imgH=1,srcURL='',lineURL='',srcImg=null,lastBlob='';
+let cur=null,cand=null,candN=0,miss=0,out=0,PW=850,PH=1100;
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const meanD=(a,b)=>(dist(a[0],b[0])+dist(a[1],b[1])+dist(a[2],b[2])+dist(a[3],b[3]))/4;
+const diag=q=>(dist(q[0],q[2])+dist(q[1],q[3]))/2;
+
+/* ---------- mensajes ---------- */
+let tt=0;
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2600)}
+
+/* ---------- imagen ---------- */
+function loadImage(url){
+  const im=new Image();
+  im.onload=()=>{srcImg=im;imgW=im.naturalWidth||1000;imgH=im.naturalHeight||1000;srcURL=url;lineURL='';
+    for(const k in T)Object.assign(T[k],{x:0,y:0,s:1,r:0});applyFilter();layout();syncUI()};
+  im.onerror=()=>toast('No pude abrir esa imagen');
+  im.src=url;
+}
+$('file').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;
+  if(lastBlob)URL.revokeObjectURL(lastBlob);lastBlob=URL.createObjectURL(f);loadImage(lastBlob);e.target.value=''});
+
+function makeLines(){
+  const m=Math.min(1,1024/Math.max(imgW,imgH)),w=Math.max(8,Math.round(imgW*m)),h=Math.max(8,Math.round(imgH*m));
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');
+  x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(srcImg,0,0,w,h);
+  const id=x.getImageData(0,0,w,h),d=id.data,n=w*h,g=new Float32Array(n),b=new Float32Array(n);
+  for(let i=0;i<n;i++)g[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
+  for(let y=1;y<h-1;y++)for(let X=1;X<w-1;X++){const p=y*w+X;b[p]=(g[p-w-1]+g[p-w]+g[p-w+1]+g[p-1]+g[p]+g[p+1]+g[p+w-1]+g[p+w]+g[p+w+1])/9}
+  const t=6+(100-S.sens)*.9;
+  for(let y=0;y<h;y++)for(let X=0;X<w;X++){const p=y*w+X,o=p*4;let a=0;
+    if(y>1&&y<h-2&&X>1&&X<w-2){
+      const gx=b[p-w+1]+2*b[p+1]+b[p+w+1]-b[p-w-1]-2*b[p-1]-b[p+w-1];
+      const gy=b[p+w-1]+2*b[p+w]+b[p+w+1]-b[p-w-1]-2*b[p-w]-b[p-w+1];
+      a=clamp((Math.hypot(gx,gy)/4-t)*14,0,255)}
+    d[o]=d[o+1]=d[o+2]=18;d[o+3]=a}
+  x.putImageData(id,0,0);return c.toDataURL('image/png');
+}
+function applyFilter(){
+  if(S.filter==='lines'&&srcImg){
+    try{if(!lineURL)lineURL=makeLines();pic.src=lineURL}catch(e){pic.src=srcURL;toast('No se pudo sacar las líneas de esta imagen')}
+    pic.style.filter='';
+  }else{pic.src=srcURL;pic.style.filter=S.filter==='bw'?'grayscale(1) contrast(1.7)':''}
+  art.style.opacity=S.op;
+}
+
+/* ---------- acomodo ---------- */
+function planeSize(){return S.mode==='ar'?[PW,PH]:[SW,SH]}
+function layout(){
+  const[w,h]=planeSize();plane.style.width=w+'px';plane.style.height=h+'px';
+  const f=Math.min(w*.8/imgW,h*.8/imgH);art.style.width=imgW*f+'px';art.style.height=imgH*f+'px';
+  if(S.mode!=='ar'){plane.style.transform='none';plane.style.visibility='visible'}
+  drawArt();
+}
+function drawArt(){const t=T[S.mode];art.style.transform=`translate(-50%,-50%) translate(${t.x}px,${t.y}px) rotate(${t.r}deg) scale(${t.s*(S.flip?-1:1)},${t.s})`}
+function resize(){
+  SW=innerWidth;SH=innerHeight;dpr=Math.min(2,devicePixelRatio||1);
+  ov.width=Math.round(SW*dpr);ov.height=Math.round(SH*dpr);octx.setTransform(dpr,0,0,dpr,0,0);
+  cur=null;cand=null;candN=0;layout();
+}
+addEventListener('resize',resize);
+
+/* ---------- homografía: hoja -> pantalla ---------- */
+function homo(s,d){
+  const A=[],B=[];
+  for(let i=0;i<4;i++){const[x,y]=s[i],[u,v]=d[i];
+    A.push([x,y,1,0,0,0,-u*x,-u*y]);B.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);B.push(v)}
+  for(let c=0;c<8;c++){let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+    [A[c],A[p]]=[A[p],A[c]];[B[c],B[p]]=[B[p],B[c]];if(Math.abs(A[c][c])<1e-12)return null;
+    for(let r=0;r<8;r++)if(r!==c){const f=A[r][c]/A[c][c];if(!f)continue;for(let k=c;k<8;k++)A[r][k]-=f*A[c][k];B[r]-=f*B[c]}}
+  return B.map((b,i)=>b/A[i][i]);
+}
+function setPlane(q){const h=homo([[0,0],[PW,0],[PW,PH],[0,PH]],q);if(!h)return;
+  plane.style.transform=`matrix3d(${h[0]},${h[3]},0,${h[6]},${h[1]},${h[4]},0,${h[7]},0,0,1,0,${h[2]},${h[5]},0,1)`}
+
+/* ---------- detección de la hoja ---------- */
+let lum,lab,stk,pw=0,ph=0;
+function v2s(x,y,w){const vw=cam.videoWidth,vh=cam.videoHeight,s=Math.max(SW/vw,SH/vh),f=vw/w;return[x*f*s+(SW-vw*s)/2,y*f*s+(SH-vh*s)/2]}
+function convex(p){
+  p.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]),lo=[],up=[];
+  for(const q of p){while(lo.length>1&&cr(lo[lo.length-2],lo[lo.length-1],q)<=0)lo.pop();lo.push(q)}
+  for(let i=p.length-1;i>=0;i--){const q=p[i];while(up.length>1&&cr(up[up.length-2],up[up.length-1],q)<=0)up.pop();up.push(q)}
+  up.pop();lo.pop();return lo.concat(up);
+}
+function area(p){let a=0;for(let i=0;i<p.length;i++){const[x1,y1]=p[i],[x2,y2]=p[(i+1)%p.length];a+=x1*y2-x2*y1}return Math.abs(a)/2}
+function detect(){
+  const vw=cam.videoWidth,vh=cam.videoHeight;if(!vw||!vh)return null;
+  const w=240,h=Math.round(240*vh/vw),n=w*h;
+  if(w!==pw||h!==ph){pw=w;ph=h;proc.width=w;proc.height=h;lum=new Uint8Array(n);lab=new Int32Array(n);stk=new Int32Array(n)}
+  pctx.drawImage(cam,0,0,w,h);
+  const d=pctx.getImageData(0,0,w,h).data,hist=new Uint32Array(256);
+  for(let i=0;i<n;i++){const v=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;lum[i]=v;hist[v]++}
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sB=0,wB=0,best=0,t=128;
+  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=i*hist[i];
+    const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}
+  lab.fill(0);let id=0,bid=0,bsz=0;
+  for(let i=0;i<n;i++){if(lum[i]<=t||lab[i])continue;id++;let sp=0,sz=0;stk[sp++]=i;lab[i]=id;
+    while(sp){const p=stk[--sp];sz++;const x=p%w;
+      if(x>0&&!lab[p-1]&&lum[p-1]>t){lab[p-1]=id;stk[sp++]=p-1}
+      if(x<w-1&&!lab[p+1]&&lum[p+1]>t){lab[p+1]=id;stk[sp++]=p+1}
+      if(p>=w&&!lab[p-w]&&lum[p-w]>t){lab[p-w]=id;stk[sp++]=p-w}
+      if(p<n-w&&!lab[p+w]&&lum[p+w]>t){lab[p+w]=id;stk[sp++]=p+w}}
+    if(sz>bsz){bsz=sz;bid=id}}
+  if(bsz<n*.04)return null;
+  const pts=[];
+  for(let y=0;y<h;y++){let l=-1,r=-1;const o=y*w;for(let x=0;x<w;x++)if(lab[o+x]===bid){if(l<0)l=x;r=x}
+    if(l>=0){pts.push([l,y],[l,y+1],[r+1,y],[r+1,y+1])}}
+  const hull=convex(pts);
+  if(hull.length<4)return null;
+  /* recorta el contorno a 6 vértices, toma los 4 lados más largos y los cruza:
+     así se recupera una esquina tapada por la mano o el lápiz */
+  const h6=reduce(hull.slice(),6);let q=null;
+  if(h6.length>4){
+    const e=h6.map((p,i)=>({a:p,b:h6[(i+1)%h6.length],l:dist(p,h6[(i+1)%h6.length])}));
+    const ix=e.map((_,i)=>i).sort((i,j)=>e[j].l-e[i].l).slice(0,4).sort((i,j)=>i-j);
+    q=ix.map((i,k)=>cross(e[i],e[ix[(k+1)%4]]));
+    if(q.some(p=>!p||p[0]<-w*.5||p[0]>w*1.5||p[1]<-h*.5||p[1]>h*1.5)||convex(q.map(p=>p.slice())).length<4)q=null;
+  }
+  if(!q)q=reduce(h6,4);
+  if(q.length<4)return null;
+  const qa=area(q);if(qa<n*.05||bsz/qa<.45)return null;
+  return q.map(([x,y])=>v2s(x,y,w));
+}
+function reduce(p,k){
+  while(p.length>k){let mi=0,ma=Infinity;
+    for(let i=0;i<p.length;i++){const a=p[(i+p.length-1)%p.length],b=p[i],c=p[(i+1)%p.length];
+      const ar=Math.abs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]));if(ar<ma){ma=ar;mi=i}}
+    p.splice(mi,1)}
+  return p;
+}
+function cross(s,t){
+  const d1x=s.b[0]-s.a[0],d1y=s.b[1]-s.a[1],d2x=t.b[0]-t.a[0],d2y=t.b[1]-t.a[1],den=d1x*d2y-d1y*d2x;
+  if(Math.abs(den)<1e-6)return null;
+  const u=((t.a[0]-s.a[0])*d2y-(t.a[1]-s.a[1])*d2x)/den;return[s.a[0]+u*d1x,s.a[1]+u*d1y];
+}
+function order(q,ref){
+  const cx=(q[0][0]+q[1][0]+q[2][0]+q[3][0])/4,cy=(q[0][1]+q[1][1]+q[2][1]+q[3][1])/4;
+  q.sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
+  let sh=0;
+  if(ref){let bd=Infinity;for(let s=0;s<4;s++){let dd=0;for(let i=0;i<4;i++)dd+=dist(q[(i+s)%4],ref[i]);if(dd<bd){bd=dd;sh=s}}}
+  else{let bm=Infinity;q.forEach((p,i)=>{if(p[0]+p[1]<bm){bm=p[0]+p[1];sh=i}})}
+  return[0,1,2,3].map(i=>q[(i+sh)%4]);
+}
+function setPaper(q){
+  const top=(dist(q[0],q[1])+dist(q[3],q[2]))/2,side=(dist(q[1],q[2])+dist(q[0],q[3]))/2;
+  let r;if(S.paper==='auto')r=side/top;else{const[a,b]=PAPERS[S.paper];r=top>side?a/b:b/a}
+  PW=1000;PH=Math.round(1000*clamp(r,.3,3));layout();
+}
+function follow(){
+  if(S.freeze)return;
+  let q=detect();
+  if(!q){miss++;return}
+  miss=0;
+  if(!cur){q=order(q,cand);
+    candN=cand&&meanD(q,cand)<.08*diag(q)?candN+1:0;cand=q;
+    if(candN>=3){cur=q.map(p=>p.slice());out=0;setPaper(cur)}
+    return}
+  q=order(q,cur);const md=meanD(q,cur),dg=diag(cur);
+  if(md<.3*dg){out=0;const a=clamp(md/(.04*dg),.2,.85);
+    for(let i=0;i<4;i++){cur[i][0]+=a*(q[i][0]-cur[i][0]);cur[i][1]+=a*(q[i][1]-cur[i][1])}}
+  else if(++out>8){cur=q;out=0}
+}
+function outline(q,dim){
+  octx.save();octx.strokeStyle=dim?'rgba(255,255,255,.55)':'rgba(255,92,138,.95)';octx.lineWidth=2;octx.setLineDash(dim?[6,6]:[]);
+  octx.beginPath();q.forEach((p,i)=>i?octx.lineTo(p[0],p[1]):octx.moveTo(p[0],p[1]));octx.closePath();octx.stroke();
+  octx.fillStyle=octx.strokeStyle;q.forEach(p=>{octx.beginPath();octx.arc(p[0],p[1],5,0,7);octx.fill()});octx.restore();
+}
+
+/* ---------- estado ---------- */
+function setStatus(cls,txt){const s=$('status');if(s.dataset.k===cls+txt)return;s.dataset.k=cls+txt;s.className=cls;$('stxt').textContent=txt}
+function status(){
+  if(S.mode==='screen'){setStatus('ok','Sube el brillo al máximo');$('hint').hidden=true;return}
+  if(!stream){setStatus('bad','Cámara apagada');$('hint').hidden=true;return}
+  if(S.mode==='fixed'){setStatus(S.lockImg?'ok':'','Celular quieto');$('hint').hidden=true;return}
+  if(S.freeze&&cur){setStatus('ok','Congelado');$('hint').hidden=true;return}
+  if(!cur){setStatus('warn','Buscando hoja');$('hint').hidden=false;return}
+  $('hint').hidden=true;
+  if(miss>15)setStatus('warn','Hoja tapada, mantengo posición');else setStatus('ok','Siguiendo la hoja');
+}
+
+/* ---------- ciclo ---------- */
+let last=0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  octx.clearRect(0,0,SW,SH);
+  if(S.mode==='ar'&&stream){
+    if(ts-last>30){last=ts;try{follow()}catch(e){}}
+    if(cur){plane.style.visibility='visible';setPlane(cur);if(!S.freeze)outline(cur)}
+    else{plane.style.visibility='hidden';if(cand)outline(cand,true)}
+  }
+  status();
+}
+
+/* ---------- cámara ---------- */
+async function startCam(){
+  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){const e=new Error('insecure');e.name='Insecure';throw e}
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:S.facing},width:{ideal:1280},height:{ideal:720}}});
+  stream=s;cam.srcObject=s;try{await cam.play()}catch(e){}
+  vtrack=s.getVideoTracks()[0];torchOn=false;$('torch').classList.remove('on');
+  const caps=vtrack.getCapabilities?vtrack.getCapabilities():{};$('torch').hidden=!caps.torch;
+  cur=null;cand=null;
+}
+function camError(e){
+  const inFrame=self!==top;
+  const m={Insecure:'La cámara solo funciona si abres esta página desde un enlace https en Chrome (no como archivo descargado ni dentro de la vista previa de Claude).',
+    NotAllowedError:'No se dio permiso a la cámara. Toca el ícono junto a la dirección, permite la cámara y vuelve a intentar.',
+    NotFoundError:'No encontré ninguna cámara en este dispositivo.',
+    NotReadableError:'Otra app está usando la cámara. Ciérrala y vuelve a intentar.'}[e&&e.name]||'No pude abrir la cámara.';
+  return m+(inFrame&&e&&e.name!=='Insecure'?' Ábrela directo en Chrome, fuera de cualquier vista previa.':'');
+}
+async function keepAwake(){try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&started)keepAwake()});
+
+async function begin(useCam){
+  const er=$('err');er.hidden=true;
+  if(useCam){try{await startCam()}catch(e){er.textContent=camError(e);er.hidden=false;return}}
+  started=true;$('start').hidden=true;keepAwake();setMode(useCam?'fixed':'screen');
+}
+$('go').addEventListener('click',()=>begin(true));
+$('noCam').addEventListener('click',()=>begin(false));
+
+/* ---------- modos ---------- */
+async function setMode(m){
+  S.mode=m;document.body.dataset.mode=m;
+  document.querySelectorAll('[data-m]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
+  $('screenbg').style.display=m==='screen'?'block':'none';cam.style.display=m==='screen'?'none':'block';
+  if(m!=='screen'&&!stream){try{await startCam()}catch(e){toast(camError(e));setMode('screen');return}}
+  if(m==='ar'){cur=null;cand=null;candN=0}
+  layout();syncUI();
+}
+document.querySelectorAll('[data-m]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.m)));
+
+/* ---------- gestos: 1 dedo mueve, 2 dedos zoom y giro ---------- */
+const P=new Map();let g0=null;
+function snap(){return{p:[...P.values()].map(a=>a.slice()),t:{...T[S.mode]}}}
+function toPlane(dx,dy){
+  if(S.mode!=='ar'||!cur)return[dx,dy];
+  const ux=(cur[1][0]-cur[0][0])/PW,uy=(cur[1][1]-cur[0][1])/PW,vx=(cur[3][0]-cur[0][0])/PH,vy=(cur[3][1]-cur[0][1])/PH,det=ux*vy-vx*uy;
+  if(Math.abs(det)<1e-9)return[0,0];return[(dx*vy-vx*dy)/det,(ux*dy-uy*dx)/det];
+}
+stage.addEventListener('pointerdown',e=>{if(S.lockImg){if(P.size===0)toast('La imagen está fijada. Quítalo en Ajustes.');return}
+  try{stage.setPointerCapture(e.pointerId)}catch(_){}P.set(e.pointerId,[e.clientX,e.clientY]);g0=snap()});
+stage.addEventListener('pointermove',e=>{
+  if(!P.has(e.pointerId)||!g0)return;P.set(e.pointerId,[e.clientX,e.clientY]);
+  const p=[...P.values()],t=T[S.mode],o=g0;
+  if(p.length===1&&o.p.length===1){const[dx,dy]=toPlane(p[0][0]-o.p[0][0],p[0][1]-o.p[0][1]);t.x=o.t.x+dx;t.y=o.t.y+dy}
+  else if(p.length>=2&&o.p.length>=2){
+    const d0=dist(o.p[0],o.p[1])||1,d1=dist(p[0],p[1]);t.s=clamp(o.t.s*d1/d0,.05,4);
+    const a0=Math.atan2(o.p[1][1]-o.p[0][1],o.p[1][0]-o.p[0][0]),a1=Math.atan2(p[1][1]-p[0][1],p[1][0]-p[0][0]);
+    let r=o.t.r+(a1-a0)*180/Math.PI;r=((r+540)%360)-180;t.r=r;
+    const m0=[(o.p[0][0]+o.p[1][0])/2,(o.p[0][1]+o.p[1][1])/2],m1=[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2];
+    const[dx,dy]=toPlane(m1[0]-m0[0],m1[1]-m0[1]);t.x=o.t.x+dx;t.y=o.t.y+dy}
+  drawArt();syncUI();
+});
+['pointerup','pointercancel'].forEach(ev=>stage.addEventListener(ev,e=>{P.delete(e.pointerId);g0=snap()}));
+
+/* ---------- controles ---------- */
+function syncUI(){
+  const t=T[S.mode];
+  $('op').value=Math.round(S.op*100);$('opv').textContent=Math.round(S.op*100)+'%';
+  $('sz').value=Math.round(t.s*100);$('szv').textContent=Math.round(t.s*100)+'%';
+  $('rot').value=Math.round(t.r);$('rotv').textContent=Math.round(t.r)+'°';
+  $('sens').value=S.sens;$('sensv').textContent=S.sens;$('sensRow').hidden=S.filter!=='lines';
+  $('flip').classList.toggle('on',S.flip);$('grid').classList.toggle('on',S.grid);art.classList.toggle('grid',S.grid);
+  $('lockImg').classList.toggle('on',S.lockImg);$('freeze').classList.toggle('on',S.freeze);
+  $('paper').value=S.paper;
+  document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.f===S.filter));
+}
+$('op').addEventListener('input',e=>{S.op=e.target.value/100;art.style.opacity=S.op;syncUI();save()});
+$('sz').addEventListener('input',e=>{T[S.mode].s=e.target.value/100;drawArt();syncUI()});
+$('rot').addEventListener('input',e=>{T[S.mode].r=+e.target.value;drawArt();syncUI()});
+let st=0;$('sens').addEventListener('input',e=>{S.sens=+e.target.value;syncUI();clearTimeout(st);st=setTimeout(()=>{lineURL='';applyFilter();save()},180)});
+$('flip').addEventListener('click',()=>{S.flip=!S.flip;drawArt();syncUI()});
+$('grid').addEventListener('click',()=>{S.grid=!S.grid;syncUI();save()});
+$('lockImg').addEventListener('click',()=>{S.lockImg=!S.lockImg;syncUI();toast(S.lockImg?'Imagen fijada: ya no se mueve al tocar':'Puedes mover la imagen otra vez')});
+$('center').addEventListener('click',()=>{Object.assign(T[S.mode],{x:0,y:0,s:1,r:0});drawArt();syncUI()});
+document.querySelectorAll('[data-f]').forEach(b=>b.addEventListener('click',()=>{S.filter=b.dataset.f;applyFilter();syncUI();save()}));
+$('paper').addEventListener('change',e=>{S.paper=e.target.value;if(cur)setPaper(cur);save()});
+$('freeze').addEventListener('click',()=>{if(!cur){toast('Primero deja que encuentre la hoja');return}S.freeze=!S.freeze;syncUI();toast(S.freeze?'Posición congelada':'Siguiendo la hoja otra vez')});
+$('reset').addEventListener('click',()=>{cur=null;cand=null;candN=0;S.freeze=false;syncUI()});
+$('torch').addEventListener('click',async()=>{if(!vtrack)return;try{torchOn=!torchOn;await vtrack.applyConstraints({advanced:[{torch:torchOn}]});$('torch').classList.toggle('on',torchOn)}catch(e){torchOn=false;toast('Esta cámara no deja prender la linterna')}});
+$('swap').addEventListener('click',async()=>{S.facing=S.facing==='environment'?'user':'environment';try{await startCam()}catch(e){toast(camError(e))}});
+$('fs').addEventListener('click',()=>{const d=document;if(d.fullscreenElement)d.exitFullscreen().catch(()=>{});else if(d.documentElement.requestFullscreen)d.documentElement.requestFullscreen().catch(()=>toast('Pantalla completa no disponible aquí'))});
+$('moreBtn').addEventListener('click',()=>{const o=$('sheet').classList.toggle('open');$('moreBtn').setAttribute('aria-expanded',o);$('moreBtn').classList.toggle('on',o)});
+$('hide').addEventListener('click',()=>document.body.classList.add('hidden'));
+$('show').addEventListener('click',()=>document.body.classList.remove('hidden'));
+
+/* ---------- imagen de ejemplo: flores de cerezo ---------- */
+const petal='M0 0C-26-20-30-58-12-74L0-64L12-74C30-58 26-20 0 0Z';
+const flower=(cx,cy,sc,rot)=>`<g transform="translate(${cx} ${cy}) scale(${sc}) rotate(${rot})">${[0,72,144,216,288].map(a=>`<path d="${petal}" transform="rotate(${a})"/>`).join('')}<circle r="11" fill="#f49ab6"/>${[0,60,120,180,240,300].map(a=>`<g transform="rotate(${a+30})"><path d="M0-8L0-30" fill="none"/><circle cy="-32" r="3.5" fill="#3a1020"/></g>`).join('')}</g>`;
+const sample=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 420"><g fill="#ffd3e0" stroke="#3a1020" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M30 400C90 340 150 320 230 330C290 338 340 320 380 290" fill="none" stroke-width="6"/><path d="M230 330C240 300 250 285 268 270" fill="none" stroke-width="4"/>${flower(140,170,1.15,8)}${flower(285,215,.85,-24)}<g transform="translate(300 360) rotate(30)"><path d="M0 0C-16-10-16-34 0-44C16-34 16-10 0 0Z"/><path d="M0 0L0 14" fill="none"/></g><g transform="translate(70 330) rotate(-35)"><path d="M0 0C-22-8-30-30-18-46C0-40 8-16 0 0Z"/></g></g></svg>`;
+loadImage('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(sample));
+
+resize();syncUI();requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
