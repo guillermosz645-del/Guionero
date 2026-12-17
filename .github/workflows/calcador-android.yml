@@ -1,0 +1,88 @@
+# Compila la app Android de Calcador AR y publica el APK.
+# - Release "calcador-android": https://github.com/<repo>/releases/download/calcador-android/CalcadorAR.apk
+# - Rama "calcador-build-log": estado, registro de compilación y el APK (para revisar errores).
+name: Calcador Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'calcador-android/**'
+      - '.github/workflows/calcador-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: calcador-android
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: calcador-android
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Llave de firma guardada en la caché de Actions (no en el repo) para que
+      # cada APK nuevo se instale encima del anterior sin desinstalar.
+      - name: Restaurar llave de firma
+        uses: actions/cache@v4
+        with:
+          path: calcador-android/app/calcador-debug.keystore
+          key: calcador-keystore-v1
+
+      - name: Crear llave si no existe
+        run: |
+          if [ ! -f app/calcador-debug.keystore ]; then
+            keytool -genkeypair -keystore app/calcador-debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -dname "CN=Calcador AR,O=Guillermo,C=MX" -keyalg RSA -keysize 2048 -validity 20000
+          fi
+
+      - name: Compilar APK
+        id: build
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Publicar Release
+        if: steps.build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk CalcadorAR.apk
+          gh release delete calcador-android --yes --cleanup-tag || true
+          gh release create calcador-android CalcadorAR.apk \
+            --title "Calcador AR (Android)" \
+            --notes "APK compilado del commit ${GITHUB_SHA::7}." \
+            --target "$GITHUB_SHA"
+
+      - name: Guardar reporte
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          W="$GITHUB_WORKSPACE/calcador-android"
+          mkdir rep && cd rep
+          git init -q
+          git checkout -q -b calcador-build-log
+          echo "estado=${{ steps.build.outcome }} commit=$GITHUB_SHA fecha=$(date -u +%FT%TZ)" > status.txt
+          if [ -f "$W/build.log" ]; then
+            tail -n 400 "$W/build.log" > build.log
+            grep -nE "^e: |^w: .*error|error:|FAILURE|What went wrong" -A4 "$W/build.log" | head -300 > errores.txt || true
+          else
+            echo "sin registro" > build.log
+          fi
+          if [ -f "$W/CalcadorAR.apk" ]; then cp "$W/CalcadorAR.apk" .; fi
+          git add -A
+          git -c user.name=calcador-bot -c user.email=calcador-bot@users.noreply.github.com commit -qm "build ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:calcador-build-log

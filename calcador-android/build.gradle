@@ -1,0 +1,18 @@
+// Calcador AR (Android) - basado en el ejemplo hello_ar_kotlin de Google (Apache 2.0).
+buildscript {
+    ext.kotlin_version = '2.1.0'
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.3.0'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
