@@ -164,6 +164,27 @@ public final class RastreoCercano {
       double[] rotPrevCur,
       double[] arcore,
       boolean arcoreBueno) {
+    procesar(y, w, h, stride, fxI, fyI, cxI, cyI, rotPrevCur, arcore, arcoreBueno, -1);
+  }
+
+  /**
+   * Igual, pero con una referencia absoluta que no depende de la distancia (las orillas de la hoja):
+   * si alfaExterno >= 0, se usa como ganancia de corrección hacia "arcore" en lugar de la que se
+   * calcula por distancia.
+   */
+  public void procesar(
+      byte[] y,
+      int w,
+      int h,
+      int stride,
+      double fxI,
+      double fyI,
+      double cxI,
+      double cyI,
+      double[] rotPrevCur,
+      double[] arcore,
+      boolean arcoreBueno,
+      double alfaExterno) {
     if (!hayPose) {
       if (arcore == null) {
         modo = 0;
@@ -187,7 +208,7 @@ public final class RastreoCercano {
 
     if (perdido) {
       // a) ARCore volvió a ubicarse con confianza: se re-sincroniza directo
-      if (arcore != null && arcoreBueno && Math.abs(arcore[10]) > 0.16) {
+      if (arcore != null && ((arcoreBueno && Math.abs(arcore[10]) > 0.16) || alfaExterno >= 0.3)) {
         fijarPose(arcore);
         perdido = false;
         fallas = 0;
@@ -304,7 +325,10 @@ public final class RastreoCercano {
 
     // 5) fusión con ARCore: filtro complementario (corrección proporcional según la distancia)
     double alfa = 0;
-    if (arcore != null) {
+    if (arcore != null && alfaExterno >= 0) {
+      // orillas de la hoja a la vista: valen igual de cerca que de lejos
+      alfa = medido ? alfaExterno : Math.max(alfaExterno, 0.5);
+    } else if (arcore != null) {
       double d = Math.abs(arcore[10]);
       double a = (d - dCerca) / (dLejos - dCerca);
       a = Math.max(0, Math.min(1, a));

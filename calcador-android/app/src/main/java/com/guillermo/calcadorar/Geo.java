@@ -105,6 +105,62 @@ public final class Geo {
     return Math.toDegrees(RastreoCercano.len(w));
   }
 
+  /** Mezcla dos poses: f = 0 da a, f = 1 da b (giro por el camino más corto). */
+  public static double[] mezclar(double[] a, double[] b, double f) {
+    double[] Ra = rot(a);
+    double[] w = RastreoCercano.log3(RastreoCercano.mul3(RastreoCercano.trans3(Ra), rot(b)));
+    double[] R = RastreoCercano.mul3(Ra, RastreoCercano.exp3(RastreoCercano.scale(w, f)));
+    RastreoCercano.ortonormalizar(R);
+    double[] t = new double[3];
+    for (int i = 0; i < 3; i++) t[i] = a[9 + i] + f * (b[9 + i] - a[9 + i]);
+    return pose(R, t);
+  }
+
+  /** Distancia entre las posiciones de dos poses (m). */
+  public static double distancia(double[] a, double[] b) {
+    return Math.sqrt(sq(a[9] - b[9]) + sq(a[10] - b[10]) + sq(a[11] - b[11]));
+  }
+
+  private static double sq(double v) {
+    return v * v;
+  }
+
+  /** Cuaternión (x, y, z, w) de una rotación por filas, para crear poses de ARCore. */
+  public static float[] cuaternion(double[] R) {
+    double tr = R[0] + R[4] + R[8];
+    double x;
+    double y;
+    double z;
+    double w;
+    if (tr > 0) {
+      double s = Math.sqrt(tr + 1.0) * 2;
+      w = 0.25 * s;
+      x = (R[7] - R[5]) / s;
+      y = (R[2] - R[6]) / s;
+      z = (R[3] - R[1]) / s;
+    } else if (R[0] > R[4] && R[0] > R[8]) {
+      double s = Math.sqrt(1.0 + R[0] - R[4] - R[8]) * 2;
+      w = (R[7] - R[5]) / s;
+      x = 0.25 * s;
+      y = (R[1] + R[3]) / s;
+      z = (R[2] + R[6]) / s;
+    } else if (R[4] > R[8]) {
+      double s = Math.sqrt(1.0 + R[4] - R[0] - R[8]) * 2;
+      w = (R[2] - R[6]) / s;
+      x = (R[1] + R[3]) / s;
+      y = 0.25 * s;
+      z = (R[5] + R[7]) / s;
+    } else {
+      double s = Math.sqrt(1.0 + R[8] - R[0] - R[4]) * 2;
+      w = (R[3] - R[1]) / s;
+      x = (R[2] + R[6]) / s;
+      y = (R[5] + R[7]) / s;
+      z = 0.25 * s;
+    }
+    double n = Math.sqrt(x * x + y * y + z * z + w * w);
+    return new float[] {(float) (x / n), (float) (y / n), (float) (z / n), (float) (w / n)};
+  }
+
   /**
    * Matriz de vista (columnas) para dibujar: mundo <- cámara física estimada, llevada a la cámara
    * orientada a la pantalla con la misma relación que da ARCore (física <- pantalla).

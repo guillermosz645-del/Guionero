@@ -32,6 +32,45 @@ class Estado {
   /** Modo cerca: ratón óptico + giroscopio para acercarse a la hoja. */
   @Volatile var modoCerca = true
 
+  // --- modo de la app ---
+  /** 0 = AR sobre la hoja, 1 = Fija (la imagen quieta en la pantalla), 2 = Pantalla (calcar encima). */
+  @Volatile var modo = AR
+
+  /**
+   * Colocación en los modos sin AR, en píxeles de la pantalla: centro x, centro y, ancho y giro
+   * (radianes). Uno por modo; NaN = aún sin colocar (se centra al primer cuadro).
+   */
+  val pantalla = Array(3) { floatArrayOf(Float.NaN, 0f, 0f, 0f) }
+
+  /** Devuelve (y si hace falta inicializa) la colocación en pantalla del modo dado. */
+  fun enPantalla(m: Int, w: Int, h: Int): FloatArray {
+    synchronized(lock) {
+      val p = pantalla[m]
+      if (p[0].isNaN() && w > 0) {
+        p[0] = w / 2f
+        p[1] = h / 2f
+        p[2] = w * 0.8f
+        p[3] = 0f
+      }
+      return p.clone()
+    }
+  }
+
+  /** La hoja resultó de otro tamaño: la imagen conserva su tamaño relativo a la hoja. */
+  fun escalar(f: Float) {
+    synchronized(lock) {
+      tx *= f
+      tz *= f
+      anchoM *= f
+    }
+  }
+
+  companion object {
+    const val AR = 0
+    const val FIJA = 1
+    const val PANTALLA = 2
+  }
+
   // --- pedidos de la UI que atiende el render ---
   @Volatile var toquePendiente: FloatArray? = null // (x, y) en píxeles para colocar
   @Volatile var recolocar = false

@@ -81,6 +81,12 @@
       android:paddingBottom="14dp">
 
     <LinearLayout style="@style/Fila">
+      <Button android:id="@+id/modoAR" style="@style/Boton" android:text="AR hoja"/>
+      <Button android:id="@+id/modoFija" style="@style/Boton" android:layout_marginStart="8dp" android:text="Fija"/>
+      <Button android:id="@+id/modoPantalla" style="@style/Boton" android:layout_marginStart="8dp" android:text="Pantalla"/>
+    </LinearLayout>
+
+    <LinearLayout style="@style/Fila">
       <Button
           android:id="@+id/pick"
           style="@style/Boton"

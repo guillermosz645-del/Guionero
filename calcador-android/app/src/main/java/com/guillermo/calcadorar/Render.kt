@@ -9,6 +9,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.google.ar.core.Anchor
 import com.google.ar.core.Camera
+import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Point
@@ -29,16 +30,23 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Dibuja la cámara, las superficies y la imagen anclada. Corre en el hilo de OpenGL.
+ * Dibuja la cámara y la imagen. Corre en el hilo de OpenGL.
  *
- * De lejos manda ARCore. De cerca manda el "modo cerca" (RastreoCercano): ratón óptico sobre la
- * textura de la hoja + giroscopio, con ARCore corrigiendo despacio (filtro complementario).
+ * Modo AR (v4.2): el ancla es LA HOJA, no la mesa. Al tocarla se detectan sus 4 orillas; con ellas
+ * se calcula el plano real de la hoja (aunque esté sobre una laptop, chueca o con cosas alrededor).
+ * Cada cuadro se vuelven a medir las orillas que se vean y se corrige dónde está la hoja. ARCore
+ * sigue el movimiento del celular entre medición y medición, el "modo cerca" (textura + giroscopio)
+ * ayuda cuando ya no se ven orillas, y el tamaño real de la hoja se mide comparando el movimiento.
+ *
+ * Modos Fija y Pantalla: la imagen se queda quieta en la pantalla (sin AR).
  */
 class Render(private val act: MainActivity, private val est: Estado) :
   SampleRender.Renderer, DefaultLifecycleObserver {
@@ -49,6 +57,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
     private const val Z_FAR = 30f
     /** Más lejos que esto (m) el modo cerca no hace falta: se ahorra batería. */
     private const val LEJOS = 0.40
+    /** Cuadros que se intenta encontrar la hoja después de tocarla. */
+    private const val CUADROS_BUSCAR = 16
   }
 
   private lateinit var fondo: BackgroundRenderer
@@ -78,14 +88,19 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var ultimoMensaje: String? = null
   private var ultimoAviso = 0L
 
+  // ---- imagen de CPU (luminancia) del cuadro actual ----
+  private var yBuf = ByteArray(0)
+  private var imgW = 0
+  private var imgH = 0
+  private var imgStride = 0
+  private var intr = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+  private var hayIntr = false
+
   // ---- modo cerca ----
   val cerca = RastreoCercano()
-  private var yBuf = ByteArray(0)
   private var rDevAnt: DoubleArray? = null
   private var rSensorCam: DoubleArray? = null
   private var rCamAnt: DoubleArray? = null
-  private var intr = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
-  private var hayIntr = false
   // autoverificación del giroscopio contra ARCore
   private var errGiro = 0.0
   private var movGiro = 0.0
@@ -94,6 +109,16 @@ class Render(private val act: MainActivity, private val est: Estado) :
     private set
   var msCerca = 0.0
     private set
+
+  // ---- la hoja (orillas) ----
+  private val ha = HojaAncla()
+  /** El ancla es la hoja detectada por sus orillas (no una superficie de ARCore). */
+  private var hoja = false
+  private var buscar = 0
+  private var toqueVista: FloatArray? = null
+  private var semilla: DoubleArray? = null
+  private var candidato: DoubleArray? = null
+  private var cuadroN = 0L
 
   private val session: Session?
     get() = act.sesion.session
@@ -149,6 +174,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     rotacion.onSurfaceChanged(width, height)
     anchoVp = width
     altoVp = height
+    act.alCambiarVista(width, height)
   }
 
   private fun subirTextura(bmp: Bitmap) {
@@ -169,6 +195,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
   override fun onDrawFrame(render: SampleRender) {
     val session = session ?: return
+    cuadroN++
 
     est.bitmapPendiente?.let {
       est.bitmapPendiente = null
@@ -186,7 +213,27 @@ class Render(private val act: MainActivity, private val est: Estado) :
       } catch (e: CameraNotAvailableException) {
         act.mostrarError("La cámara no está disponible. Cierra otras apps que la usen.")
         return
+      } catch (e: Exception) {
+        Log.w(TAG, "update", e)
+        return
       }
+
+    when (est.modo) {
+      Estado.PANTALLA -> {
+        render.clear(null, 1f, 1f, 1f, 1f)
+        dibujarEnPantalla(render, Estado.PANTALLA, true)
+        avisarSinAR(Estado.PANTALLA)
+        return
+      }
+      Estado.FIJA -> {
+        fondo.updateDisplayGeometry(frame)
+        if (frame.timestamp != 0L) fondo.drawBackground(render)
+        dibujarEnPantalla(render, Estado.FIJA, false)
+        avisarSinAR(Estado.FIJA)
+        return
+      }
+    }
+
     val camera = frame.camera
     val rastrea = camera.trackingState == TrackingState.TRACKING
 
@@ -197,8 +244,20 @@ class Render(private val act: MainActivity, private val est: Estado) :
       est.colocada = false
       est.olvidarFoto()
       cerca.reiniciar()
+      hoja = false
+      ha.reiniciar()
+      buscar = 0
+      candidato = null
     }
-    atenderToque(frame, camera)
+    est.toquePendiente?.let { t ->
+      est.toquePendiente = null
+      if (ancla == null) {
+        toqueVista = t
+        semilla = null
+        candidato = null
+        buscar = CUADROS_BUSCAR
+      }
+    }
 
     fondo.updateDisplayGeometry(frame)
     if (frame.timestamp != 0L) fondo.drawBackground(render)
@@ -222,34 +281,75 @@ class Render(private val act: MainActivity, private val est: Estado) :
     rDevAnt = rDev
     verificarGiro(giro, if (rastrea) Geo.rot(pFis) else null)
 
+    // imagen de CPU: hace falta para buscar la hoja, seguir sus orillas o el modo cerca
+    val necesito = buscar > 0 || (ancla != null && (hoja || est.modoCerca))
+    val hayImagen = necesito && leerImagen(frame, camera)
+
+    if (buscar > 0) buscarHoja(frame, camera, session, rastrea, pFis, hayImagen)
+
     val a = ancla
     var dibujar = false
+    ha.buenos = 0
     if (a != null) {
       val pAncla = pose12(a.pose)
       val anclaOk = a.trackingState == TrackingState.TRACKING
-      val ar: DoubleArray? =
-        if (rastrea && anclaOk) Geo.glAVision(Geo.componer(Geo.inversa(pAncla), pFis)) else null
+      if (hoja && rastrea && anclaOk && cuadroN % 30 == 0L) {
+        val f = ha.revisarEscala(pAncla, pFis)
+        if (f != 1.0) {
+          est.escalar(f.toFloat())
+          if (cerca.tienePose()) {
+            val p = cerca.pose()
+            for (i in 9..11) p[i] *= f
+            cerca.fijarPose(p)
+          }
+        }
+      }
+      var pHoja = Geo.componer(pAncla, ha.corr)
+      var ar: DoubleArray? =
+        if (rastrea && anclaOk) Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis)) else null
 
-      // pose de la cámara respecto al ancla (convención visión) que se usará para dibujar
+      // orillas de la hoja: dónde está de verdad la hoja en este cuadro
+      var poseBordes: DoubleArray? = null
+      if (hoja && hayImagen && hayIntr) {
+        val pred =
+          ar ?: if (cerca.tienePose() && !cerca.perdido) cerca.pose() else null
+        if (pred != null) {
+          val (fx, fy, cx, cy) = intr.toList()
+          poseBordes =
+            ha.medir(
+              yBuf, imgW, imgH, imgStride, fx, fy, cx, cy, pred,
+              if (rastrea && anclaOk) pFis else null, pAncla
+            )
+          if (poseBordes != null && rastrea && anclaOk) {
+            pHoja = Geo.componer(pAncla, ha.corr)
+            ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis))
+          }
+        }
+      }
+      val alfaBordes = if (poseBordes != null) ha.alfa() else -1.0
+      val ref = if (poseBordes != null) (ar ?: poseBordes) else ar
+
+      // pose de la cámara respecto a la hoja (convención visión) que se usará para dibujar
       var pose: DoubleArray? = null
       if (est.modoCerca && cerca.confiable()) {
-        if (ar != null && abs(ar[10]) > LEJOS) {
-          cerca.fijarPose(ar) // lejos: ARCore basta
+        if (ref != null && abs(ref[10]) > LEJOS && (poseBordes != null || ar != null)) {
+          cerca.fijarPose(ref) // lejos: ARCore y las orillas bastan
         } else {
-          procesarCerca(frame, camera, giro, ar, rastrea)
+          procesarCerca(giro, ref, rastrea || poseBordes != null, alfaBordes, hayImagen)
         }
         if (cerca.tienePose() && !cerca.perdido) pose = cerca.pose()
       } else {
-        pose = ar
+        pose = ref
       }
 
       if (pose != null && hayProyeccion) {
-        val mundoCam = Geo.componer(pAncla, Geo.visionAGl(pose))
+        val mundoCam = Geo.componer(pHoja, Geo.visionAGl(pose))
         val pPant = pose12(camera.displayOrientedPose)
         val fisPant = Geo.componer(Geo.inversa(pFis), pPant)
         val v = Geo.matrizVista(mundoCam, fisPant)
         System.arraycopy(v, 0, view, 0, 16)
-        a.pose.toMatrix(anchorM, 0)
+        val am = Geo.aColumnas(pHoja)
+        System.arraycopy(am, 0, anchorM, 0, 16)
         est.guardarFoto(proj, view, anchorM, anchoVp, altoVp)
         dibujar = true
       } else {
@@ -257,7 +357,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       }
     }
 
-    if (rastrea && (a == null || est.verSuperficie)) {
+    if (rastrea && est.verSuperficie) {
       planos.drawPlanes(
         render,
         session.getAllTrackables(Plane::class.java),
@@ -271,26 +371,64 @@ class Render(private val act: MainActivity, private val est: Estado) :
       Matrix.multiplyMM(model, 0, anchorM, 0, local, 0)
       Matrix.multiplyMM(mv, 0, view, 0, model, 0)
       Matrix.multiplyMM(mvp, 0, proj, 0, mv, 0)
-      shaderImg
-        .setMat4("u_ModelViewProjection", mvp)
-        .setTexture("u_Texture", textura!!)
-        .setFloat("u_Opacity", est.opacidad)
-        .setInt("u_Mode", if (est.filtro == 1) 1 else 0)
-        .setInt("u_Grid", if (est.cuadricula) 1 else 0)
-      render.draw(cuadro, shaderImg)
+      dibujarImagen(render, mvp, est.opacidad)
     }
 
-    avisar(camera, session, a, dibujar)
+    avisar(camera, a, dibujar)
   }
 
-  /** Toma la luminancia de la imagen de CPU de ARCore y corre el rastreador de cerca. */
-  private fun procesarCerca(
-    frame: Frame,
-    camera: Camera,
-    giro: DoubleArray?,
-    ar: DoubleArray?,
-    rastrea: Boolean
-  ) {
+  private fun dibujarImagen(render: SampleRender, m: FloatArray, opacidad: Float) {
+    shaderImg
+      .setMat4("u_ModelViewProjection", m)
+      .setTexture("u_Texture", textura!!)
+      .setFloat("u_Opacity", opacidad)
+      .setInt("u_Mode", if (est.filtro == 1) 1 else 0)
+      .setInt("u_Grid", if (est.cuadricula) 1 else 0)
+    render.draw(cuadro, shaderImg)
+  }
+
+  // =====================================================================================
+  // Modos sin AR
+  // =====================================================================================
+
+  /** La imagen en coordenadas de pantalla (píxeles, y hacia abajo). */
+  private fun dibujarEnPantalla(render: SampleRender, m: Int, opaca: Boolean) {
+    if (!texturaLista) return
+    val p = est.enPantalla(m, anchoVp, altoVp)
+    val asp: Float
+    val espejo: Boolean
+    synchronized(est.lock) {
+      asp = est.aspecto
+      espejo = est.espejo
+    }
+    val orto = FloatArray(16)
+    Matrix.orthoM(orto, 0, 0f, anchoVp.toFloat(), altoVp.toFloat(), 0f, -1f, 1f)
+    // el cuadro está acostado en (x, 0, z): se pasa a (x, z) de la pantalla
+    val plano = FloatArray(16)
+    plano[0] = 1f
+    plano[9] = 1f
+    plano[15] = 1f
+    val m1 = FloatArray(16)
+    Matrix.setIdentityM(m1, 0)
+    Matrix.translateM(m1, 0, p[0], p[1], 0f)
+    Matrix.rotateM(m1, 0, Math.toDegrees(p[3].toDouble()).toFloat(), 0f, 0f, 1f)
+    Matrix.scaleM(m1, 0, if (espejo) -p[2] else p[2], p[2] * asp, 1f)
+    val m2 = FloatArray(16)
+    Matrix.multiplyMM(m2, 0, m1, 0, plano, 0)
+    Matrix.multiplyMM(mvp, 0, orto, 0, m2, 0)
+    dibujarImagen(render, mvp, if (opaca) 1f else est.opacidad)
+  }
+
+  private fun avisarSinAR(m: Int) {
+    publicar(if (m == Estado.FIJA) "Fija: la imagen no se mueve" else "Pantalla: calca encima", null)
+  }
+
+  // =====================================================================================
+  // Imagen de CPU
+  // =====================================================================================
+
+  /** Copia la luminancia de la imagen de CPU de ARCore (640x480) y sus intrínsecos. */
+  private fun leerImagen(frame: Frame, camera: Camera): Boolean {
     try {
       val ci = camera.imageIntrinsics
       val f = ci.focalLength
@@ -300,14 +438,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
         hayIntr = true
       }
     } catch (e: Exception) {}
-    if (!hayIntr) return
+    if (!hayIntr) return false
     val img =
       (try {
         frame.acquireCameraImage()
       } catch (e: Exception) {
         null
-      }) ?: return
-    try {
+      }) ?: return false
+    return try {
       val plano = img.planes[0]
       val buf = plano.buffer
       val stride = plano.rowStride
@@ -317,19 +455,196 @@ class Render(private val act: MainActivity, private val est: Estado) :
       if (yBuf.size < necesito) yBuf = ByteArray(necesito)
       buf.rewind()
       buf.get(yBuf, 0, minOf(buf.remaining(), necesito))
+      imgW = w
+      imgH = h
+      imgStride = stride
+      true
+    } catch (e: Exception) {
+      Log.w(TAG, "imagen de CPU", e)
+      false
+    } finally {
+      img.close()
+    }
+  }
+
+  /** Corre el rastreador de cerca con la imagen ya leída. */
+  private fun procesarCerca(
+    giro: DoubleArray?,
+    ref: DoubleArray?,
+    refBueno: Boolean,
+    alfaExterno: Double,
+    hayImagen: Boolean
+  ) {
+    if (!hayImagen || !hayIntr) return
+    try {
       val t0 = System.nanoTime()
       cerca.procesar(
-        yBuf, w, h, stride, intr[0], intr[1], intr[2], intr[3],
-        if (usarGiro) giro else null, ar, rastrea
+        yBuf, imgW, imgH, imgStride, intr[0], intr[1], intr[2], intr[3],
+        if (usarGiro) giro else null, ref, refBueno, alfaExterno
       )
       val ms = (System.nanoTime() - t0) / 1e6
       msCerca = if (msCerca == 0.0) ms else 0.9 * msCerca + 0.1 * ms
     } catch (e: Exception) {
       Log.w(TAG, "modo cerca", e)
-    } finally {
-      img.close()
     }
   }
+
+  // =====================================================================================
+  // La hoja: colocación y seguimiento por sus orillas
+  // =====================================================================================
+
+  /** Tras un toque: busca la hoja que contiene el punto tocado durante unos cuadros. */
+  private fun buscarHoja(
+    frame: Frame,
+    camera: Camera,
+    session: Session,
+    rastrea: Boolean,
+    pFis: DoubleArray,
+    hayImagen: Boolean
+  ) {
+    val t = toqueVista ?: run { buscar = 0; return }
+    if (!rastrea) {
+      // sin ARCore no se puede anclar todavía: se espera sin gastar intentos (con límite)
+      if (cuadroN % 4 == 0L) buscar--
+      if (buscar <= 0) act.aviso("Mueve un poco el celular para que arranque la AR y vuelve a tocar la hoja.")
+      return
+    }
+    if (!hayImagen) { buscar--; return }
+    if (semilla == null) {
+      val out = FloatArray(2)
+      try {
+        frame.transformCoordinates2d(Coordinates2d.VIEW, t, Coordinates2d.IMAGE_PIXELS, out)
+        semilla = doubleArrayOf(out[0].toDouble(), out[1].toDouble())
+      } catch (e: Exception) {
+        semilla = doubleArrayOf(imgW / 2.0, imgH / 2.0)
+      }
+    }
+    buscar--
+    // la detección completa es pesada: se intenta un cuadro sí y otro no
+    if (buscar % 2 == 1 && buscar > 0) return
+    val s = semilla!!
+    ha.rast.imagen(yBuf, imgW, imgH, imgStride)
+    val r = ha.rast.detectar(s[0], s[1])
+    if (r != null) {
+      val c = candidato
+      val segura = r.calidad > 0.85 && r.minLado > 0.6
+      val repetida =
+        c != null &&
+          RastreoHoja.distMedia(RastreoHoja.ordenar(r.q, c), c) < 0.04 * RastreoHoja.diagonal(c)
+      if (segura || repetida) {
+        if (colocarEnHoja(r.q, frame, camera, session, pFis)) {
+          buscar = 0
+          return
+        }
+      }
+      candidato = r.q
+    }
+    if (buscar <= 0) colocarEnSuperficie(frame, camera, t)
+  }
+
+  /** Coloca el ancla en la hoja detectada. */
+  private fun colocarEnHoja(
+    q: DoubleArray,
+    frame: Frame,
+    camera: Camera,
+    session: Session,
+    pFis: DoubleArray
+  ): Boolean {
+    val (fx, fy, cx, cy) = intr.toList()
+    val t = toqueVista
+    val s = semilla ?: doubleArrayOf(imgW / 2.0, imgH / 2.0)
+    // distancia que da ARCore en el punto tocado (aunque sea la de la mesa, sirve para empezar)
+    val dist =
+      if (t == null) -1.0
+      else
+        try {
+          frame.hitTest(t[0], t[1]).firstOrNull()?.distance?.toDouble() ?: -1.0
+        } catch (e: Exception) {
+          -1.0
+        }
+    val tcp = ha.colocar(q, fx, fy, cx, cy, s[0], s[1], dist) ?: return false
+    val tws = Geo.componer(Geo.glAVision(pFis), tcp)
+    val nueva =
+      try {
+        val qt = Geo.cuaternion(Geo.rot(tws))
+        session.createAnchor(
+          Pose(floatArrayOf(tws[9].toFloat(), tws[10].toFloat(), tws[11].toFloat()), qt)
+        )
+      } catch (e: Exception) {
+        Log.w(TAG, "ancla", e)
+        return false
+      }
+    hoja = true
+
+    // la imagen: "arriba" = arriba de la pantalla, alineada con las orillas y del tamaño de la hoja
+    val theta0 = anguloArriba(nueva, camera)
+    val k = Math.round(theta0 / (PI / 2)).toInt()
+    val theta = (k * PI / 2).toFloat()
+    val asImg = synchronized(est.lock) { est.aspecto }
+    val ajuste =
+      if (k % 2 == 0) min(ha.W, ha.H / asImg) else min(ha.H, ha.W / asImg)
+    synchronized(est.lock) {
+      est.tx = 0f
+      est.tz = 0f
+      est.theta = theta
+      est.anchoM = (0.92 * ajuste).toFloat()
+    }
+    cerca.reiniciar()
+    ancla = nueva
+    est.colocada = true
+    act.alColocar()
+    act.aviso("Hoja encontrada: mide ${(ha.W * 100).roundToInt()} × ${(ha.H * 100).roundToInt()} cm (se afina al moverte).")
+    return true
+  }
+
+  /** Sin orillas: se ancla a la superficie de ARCore, como antes. */
+  private fun colocarEnSuperficie(frame: Frame, camera: Camera, t: FloatArray) {
+    if (ancla != null) return
+    val hit =
+      frame.hitTest(t[0], t[1]).firstOrNull { h ->
+        when (val tr = h.trackable) {
+          is Plane ->
+            tr.isPoseInPolygon(h.hitPose) &&
+              PlaneRenderer.calculateDistanceToPlane(h.hitPose, camera.pose) > 0
+          is Point -> tr.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
+          else -> false
+        }
+      }
+    if (hit == null) {
+      act.aviso("No encontré la hoja. Aléjate hasta que se vean sus 4 orillas y vuelve a tocarla.")
+      return
+    }
+    val nueva = hit.createAnchor()
+    val theta = anguloArriba(nueva, camera)
+    synchronized(est.lock) {
+      est.tx = 0f
+      est.tz = 0f
+      est.theta = theta
+    }
+    hoja = false
+    ha.reiniciar()
+    cerca.reiniciar()
+    ancla = nueva
+    est.colocada = true
+    act.alColocar()
+    act.aviso("No vi las 4 orillas: la anclé a la superficie. Para más precisión aléjate, toca Recolocar y luego la hoja.")
+  }
+
+  /** Giro (alrededor de la normal) para que "arriba" de la imagen sea arriba de la pantalla. */
+  private fun anguloArriba(a: Anchor, camera: Camera): Float {
+    val m = FloatArray(16)
+    val inv = FloatArray(16)
+    a.pose.toMatrix(m, 0)
+    Matrix.invertM(inv, 0, m, 0)
+    val arriba = camera.displayOrientedPose.yAxis
+    val loc = FloatArray(4)
+    Matrix.multiplyMV(loc, 0, inv, 0, floatArrayOf(arriba[0], arriba[1], arriba[2], 0f), 0)
+    return if (hypot(loc[0], loc[2]) > 1e-3f) atan2(-loc[0], -loc[2]) else 0f
+  }
+
+  // =====================================================================================
+  // Giroscopio y avisos
+  // =====================================================================================
 
   /**
    * Si el giro que da el sensor no cuadra con el de ARCore (relojes o ejes distintos en algún
@@ -351,66 +666,29 @@ class Render(private val act: MainActivity, private val est: Estado) :
     rCamAnt = rCam
   }
 
-  /** Coloca la imagen donde el usuario tocó: sobre una superficie detectada. */
-  private fun atenderToque(frame: Frame, camera: Camera) {
-    val t = est.toquePendiente ?: return
-    est.toquePendiente = null
-    if (camera.trackingState != TrackingState.TRACKING || ancla != null) return
-    val hit =
-      frame.hitTest(t[0], t[1]).firstOrNull { h ->
-        when (val tr = h.trackable) {
-          is Plane ->
-            tr.isPoseInPolygon(h.hitPose) &&
-              PlaneRenderer.calculateDistanceToPlane(h.hitPose, camera.pose) > 0
-          is Point -> tr.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
-          else -> false
-        }
-      }
-    if (hit == null) {
-      act.aviso("Ahí todavía no detecto la superficie. Mueve el celular despacio y vuelve a tocar.")
-      return
-    }
-    val nueva = hit.createAnchor()
-    // "Arriba" de la imagen = "arriba" de la pantalla, proyectado sobre el plano.
-    val m = FloatArray(16)
-    val inv = FloatArray(16)
-    nueva.pose.toMatrix(m, 0)
-    Matrix.invertM(inv, 0, m, 0)
-    val arriba = camera.displayOrientedPose.yAxis
-    val loc = FloatArray(4)
-    Matrix.multiplyMV(loc, 0, inv, 0, floatArrayOf(arriba[0], arriba[1], arriba[2], 0f), 0)
-    var theta = 0f
-    if (hypot(loc[0], loc[2]) > 1e-3f) theta = atan2(-loc[0], -loc[2])
-    synchronized(est.lock) {
-      est.tx = 0f
-      est.tz = 0f
-      est.theta = theta
-    }
-    cerca.reiniciar()
-    ancla = nueva
-    est.colocada = true
-    act.alColocar()
-  }
-
-  private fun avisar(camera: Camera, session: Session, a: Anchor?, dibujando: Boolean) {
+  private fun avisar(camera: Camera, a: Anchor?, dibujando: Boolean) {
     val rastrea = camera.trackingState == TrackingState.TRACKING
     val cercaActivo = est.modoCerca && cerca.confiable()
     val detalle =
-      if (cercaActivo && (cerca.modo == 2 || cerca.modo == 3))
-        " · cerca ${cerca.parchesBuenos}/9 · ${msCerca.roundToInt()} ms"
-      else ""
+      buildString {
+        if (hoja) append(" · orillas ${ha.buenos}/4")
+        if (cercaActivo && (cerca.modo == 2 || cerca.modo == 3))
+          append(" · cerca ${cerca.parchesBuenos}/9 · ${msCerca.roundToInt()} ms")
+      }
     val (estado, pista) =
       when {
+        buscar > 0 -> "Buscando la hoja…" to "Que se vean sus 4 orillas."
         a != null && cercaActivo && cerca.perdido ->
           "Me perdí" to
-            "Aleja un poco el celular para que vuelva a ubicar la hoja, o regresa a donde estabas."
+            "Aleja un poco el celular hasta que se vea una orilla de la hoja, o regresa a donde estabas."
         a != null && dibujando -> {
           val base =
             when {
               !rastrea -> "Modo cerca"
-              cercaActivo && cerca.modo == 2 -> "Anclada · modo cerca"
+              hoja && est.fijada -> "En la hoja y fijada"
+              hoja -> "En la hoja"
               est.fijada -> "Anclada y fijada"
-              else -> "Anclada"
+              else -> "Anclada a la superficie"
             }
           val extra =
             when {
@@ -424,7 +702,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
           when (camera.trackingFailureReason) {
             TrackingFailureReason.INSUFFICIENT_FEATURES ->
               "Sin detalles a la vista" to
-                "No veo textura. Aleja un poco el celular o enfoca la mesa o tus trazos."
+                "No veo textura. Aleja un poco el celular para que se vea la hoja y lo de alrededor."
             TrackingFailureReason.EXCESSIVE_MOTION ->
               "Muy rápido" to "Mueve el celular más despacio."
             TrackingFailureReason.INSUFFICIENT_LIGHT ->
@@ -433,20 +711,18 @@ class Render(private val act: MainActivity, private val est: Estado) :
               "Cámara ocupada" to "Otra app está usando la cámara."
             TrackingFailureReason.BAD_STATE -> "Error de AR" to "Cierra y vuelve a abrir la app."
             else ->
-              if (a == null) "Iniciando" to "Mueve el celular despacio sobre la mesa."
-              else "Recuperando posición" to "Apunta de nuevo a la hoja y a la mesa."
+              if (a == null) "Iniciando" to "Mueve el celular despacio sobre la hoja."
+              else "Recuperando posición" to "Apunta de nuevo a la hoja."
           }
-        a == null &&
-          session.getAllTrackables(Plane::class.java).none {
-            it.trackingState == TrackingState.TRACKING
-          } ->
-          "Buscando la mesa" to
-            "Mueve el celular despacio, de lado a lado, sobre la mesa y la hoja."
-        a == null -> "Mesa detectada" to "Toca la hoja donde quieres poner la imagen."
-        else -> "Recuperando posición" to "Apunta de nuevo a la hoja y a la mesa."
+        a == null -> "Listo" to "Aléjate hasta que se vea toda la hoja y tócala."
+        else -> "Recuperando posición" to "Apunta de nuevo a la hoja."
       }
-    // el detalle de ms cambia seguido: se actualiza como mucho 2 veces por segundo
-    val clave = estado.substringBefore(" · cerca") + "|" + (pista ?: "")
+    publicar(estado, pista)
+  }
+
+  private fun publicar(estado: String, pista: String?) {
+    // el detalle cambia seguido: se actualiza como mucho 2 veces por segundo
+    val clave = estado.substringBefore(" · ") + "|" + (pista ?: "")
     val ahora = System.currentTimeMillis()
     if (clave != ultimoMensaje || ahora - ultimoAviso > 500) {
       ultimoMensaje = clave

@@ -40,6 +40,8 @@ class MainActivity : AppCompatActivity() {
     private const val TAG = "Calcador"
     private const val MIN_CM = 3f
     private const val MAX_CM = 80f
+    private const val MIN_PCT = 10f
+    private const val MAX_PCT = 300f
   }
 
   val est = Estado()
@@ -66,6 +68,12 @@ class MainActivity : AppCompatActivity() {
   private lateinit var btnSuperficie: Button
   private lateinit var btnFlash: Button
   private lateinit var btnCerca: Button
+  private lateinit var btnRecolocar: Button
+  private lateinit var btnModoAR: Button
+  private lateinit var btnModoFija: Button
+  private lateinit var btnModoPantalla: Button
+  @Volatile private var vpW = 0
+  @Volatile private var vpH = 0
 
   private var original: Bitmap? = null
   private var lineas: Bitmap? = null
@@ -178,6 +186,13 @@ class MainActivity : AppCompatActivity() {
     btnSuperficie = findViewById(R.id.planes)
     btnFlash = findViewById(R.id.torch)
     btnCerca = findViewById(R.id.cerca)
+    btnRecolocar = findViewById(R.id.replace)
+    btnModoAR = findViewById(R.id.modoAR)
+    btnModoFija = findViewById(R.id.modoFija)
+    btnModoPantalla = findViewById(R.id.modoPantalla)
+    btnModoAR.setOnClickListener { cambiarModo(Estado.AR) }
+    btnModoFija.setOnClickListener { cambiarModo(Estado.FIJA) }
+    btnModoPantalla.setOnClickListener { cambiarModo(Estado.PANTALLA) }
     btnCerca.setOnClickListener {
       est.modoCerca = !est.modoCerca
       refrescarBotones()
@@ -199,9 +214,9 @@ class MainActivity : AppCompatActivity() {
       top.visibility = View.VISIBLE
       btnMostrar.visibility = View.GONE
     }
-    findViewById<Button>(R.id.replace).setOnClickListener {
+    btnRecolocar.setOnClickListener {
       est.recolocar = true
-      aviso("Toca la hoja donde quieres poner la imagen.")
+      aviso("Aléjate hasta que se vea toda la hoja y tócala.")
     }
 
     sbOpacidad.setOnSeekBarChangeListener(
@@ -213,16 +228,27 @@ class MainActivity : AppCompatActivity() {
     )
     sbTam.setOnSeekBarChangeListener(
       escuchar { p ->
-        val cm = MIN_CM + (MAX_CM - MIN_CM) * p / 1000f
-        synchronized(est.lock) { est.anchoM = cm / 100f }
-        txtTam.text = textoCm(cm)
-        guardarAjustes()
+        if (est.modo == Estado.AR) {
+          val cm = MIN_CM + (MAX_CM - MIN_CM) * p / 1000f
+          synchronized(est.lock) { est.anchoM = cm / 100f }
+          txtTam.text = textoCm(cm)
+          guardarAjustes()
+        } else {
+          val pct = MIN_PCT + (MAX_PCT - MIN_PCT) * p / 1000f
+          val w = anchoVista()
+          synchronized(est.lock) { est.enPantalla(est.modo, vpW, vpH); est.pantalla[est.modo][2] = w * pct / 100f }
+          txtTam.text = "${pct.roundToInt()}%"
+        }
       }
     )
     sbGiro.setOnSeekBarChangeListener(
       escuchar { p ->
         val g = p - 180
-        synchronized(est.lock) { est.theta = Math.toRadians(-g.toDouble()).toFloat() }
+        if (est.modo == Estado.AR) {
+          synchronized(est.lock) { est.theta = Math.toRadians(-g.toDouble()).toFloat() }
+        } else {
+          synchronized(est.lock) { est.enPantalla(est.modo, vpW, vpH); est.pantalla[est.modo][3] = Math.toRadians(g.toDouble()).toFloat() }
+        }
         txtGiro.text = "$g°"
       }
     )
@@ -272,7 +298,7 @@ class MainActivity : AppCompatActivity() {
 
     configurarGestos()
     refrescarBotones()
-    mostrarEstado("Iniciando", "Mueve el celular despacio sobre la mesa.")
+    mostrarEstado("Iniciando", "Mueve el celular despacio sobre la hoja.")
   }
 
   private fun escuchar(f: (Int) -> Unit) =
@@ -286,8 +312,30 @@ class MainActivity : AppCompatActivity() {
 
   private fun textoCm(cm: Float) = if (cm < 10f) String.format("%.1f cm", cm) else "${cm.roundToInt()} cm"
 
+  private fun anchoVista(): Int = if (vpW > 0) vpW else surface.width.coerceAtLeast(1)
+
+  /** Llamado por el render cuando cambia el tamaño de la vista. */
+  fun alCambiarVista(w: Int, h: Int) {
+    vpW = w
+    vpH = h
+    runOnUiThread { sincronizarSliders() }
+  }
+
   /** Pone los sliders de tamaño y giro donde están realmente (tras gestos). */
   private fun sincronizarSliders() {
+    if (est.modo != Estado.AR) {
+      val p = est.enPantalla(est.modo, vpW, vpH)
+      val w = anchoVista()
+      val pct = if (p[0].isNaN()) 80f else (p[2] / w * 100f)
+      val pc = pct.coerceIn(MIN_PCT, MAX_PCT)
+      sbTam.progress = ((pc - MIN_PCT) / (MAX_PCT - MIN_PCT) * 1000f).roundToInt()
+      txtTam.text = "${pct.roundToInt()}%"
+      var gp = Math.toDegrees(p[3].toDouble()).roundToInt()
+      gp = ((gp % 360) + 540) % 360 - 180
+      sbGiro.progress = gp + 180
+      txtGiro.text = "$gp°"
+      return
+    }
     val (ancho, theta) = synchronized(est.lock) { est.anchoM to est.theta }
     val cm = (ancho * 100f).coerceIn(MIN_CM, MAX_CM)
     sbTam.progress = ((cm - MIN_CM) / (MAX_CM - MIN_CM) * 1000f).roundToInt()
@@ -307,6 +355,39 @@ class MainActivity : AppCompatActivity() {
     btnSuperficie.isSelected = est.verSuperficie
     btnFlash.isSelected = est.flash
     btnCerca.isSelected = est.modoCerca
+    btnModoAR.isSelected = est.modo == Estado.AR
+    btnModoFija.isSelected = est.modo == Estado.FIJA
+    btnModoPantalla.isSelected = est.modo == Estado.PANTALLA
+    val enAR = if (est.modo == Estado.AR) View.VISIBLE else View.GONE
+    btnCerca.visibility = enAR
+    btnSuperficie.visibility = enAR
+    btnRecolocar.visibility = enAR
+  }
+
+  // ---------------- Modos ----------------
+
+  private fun cambiarModo(m: Int) {
+    if (est.modo == m) return
+    est.modo = m
+    brilloMaximo(m == Estado.PANTALLA)
+    refrescarBotones()
+    sincronizarSliders()
+    guardarAjustes()
+    aviso(
+      when (m) {
+        Estado.FIJA -> "Fija: deja el celular quieto (en un vaso o soporte) y calca."
+        Estado.PANTALLA -> "Pantalla: pon la hoja sobre la pantalla y calca. \"Ocultar\" quita los botones."
+        else ->
+          if (est.colocada) "AR: la imagen sigue a la hoja."
+          else "AR: aléjate hasta que se vea toda la hoja y tócala."
+      }
+    )
+  }
+
+  private fun brilloMaximo(si: Boolean) {
+    val lp = window.attributes
+    lp.screenBrightness = if (si) 1f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    window.attributes = lp
   }
 
   fun mostrarEstado(estado: String, pista: String?) {
@@ -359,11 +440,22 @@ class MainActivity : AppCompatActivity() {
           abajoY = e.y
           abajoT = System.currentTimeMillis()
           movio = false
-          if (est.colocada && !est.fijada) empezarGesto(e)
+          if (est.modo != Estado.AR) {
+            if (!est.fijada) empezarGestoPantalla(e)
+          } else if (est.colocada && !est.fijada) empezarGesto(e)
         }
         MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
           movio = true
-          if (est.colocada && !est.fijada) {
+          if (est.modo != Estado.AR) {
+            if (!est.fijada) {
+              if (e.actionMasked == MotionEvent.ACTION_POINTER_UP && e.pointerCount == 2) {
+                val queda = if (e.actionIndex == 0) 1 else 0
+                empezarGestoPantalla(e, queda)
+              } else if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                empezarGestoPantalla(e)
+              }
+            }
+          } else if (est.colocada && !est.fijada) {
             // Reinicia el gesto con los dedos que quedan (el que se levanta aún cuenta aquí).
             if (e.actionMasked == MotionEvent.ACTION_POINTER_UP && e.pointerCount == 2) {
               val queda = if (e.actionIndex == 0) 1 else 0
@@ -382,17 +474,21 @@ class MainActivity : AppCompatActivity() {
         }
         MotionEvent.ACTION_MOVE -> {
           if (hypot(e.x - abajoX, e.y - abajoY) > 12f) movio = true
-          if (est.colocada && !est.fijada) mover(e)
+          if (est.modo != Estado.AR) {
+            if (!est.fijada) moverPantalla(e)
+          } else if (est.colocada && !est.fijada) mover(e)
         }
         MotionEvent.ACTION_UP -> {
           val toque = !movio && System.currentTimeMillis() - abajoT < 500
-          if (toque && !est.colocada) est.toquePendiente = floatArrayOf(e.x, e.y)
+          if (toque && !est.colocada && est.modo == Estado.AR) est.toquePendiente = floatArrayOf(e.x, e.y)
           g0a = null
           g0b = null
+          p0 = null
         }
         MotionEvent.ACTION_CANCEL -> {
           g0a = null
           g0b = null
+          p0 = null
         }
       }
       true
@@ -434,6 +530,59 @@ class MainActivity : AppCompatActivity() {
       est.tx = m1x + (vx * c + vz * s)
       est.tz = m1z + (-vx * s + vz * c)
     }
+    sincronizarSliders()
+  }
+
+  // ---------------- Gestos en los modos sin AR (píxeles de pantalla) ----------------
+
+  private var p0: FloatArray? = null
+  private var pa = FloatArray(2)
+  private var pb: FloatArray? = null
+
+  private fun empezarGestoPantalla(e: MotionEvent, solo: Int = -1) {
+    p0 = est.enPantalla(est.modo, anchoVista(), vpH)
+    if (solo >= 0) {
+      pa = floatArrayOf(e.getX(solo), e.getY(solo))
+      pb = null
+    } else {
+      pa = floatArrayOf(e.getX(0), e.getY(0))
+      pb = if (e.pointerCount > 1) floatArrayOf(e.getX(1), e.getY(1)) else null
+    }
+  }
+
+  private fun moverPantalla(e: MotionEvent) {
+    val o = p0 ?: return
+    val n = FloatArray(4)
+    val b0 = pb
+    if (b0 == null || e.pointerCount < 2) {
+      n[0] = o[0] + (e.getX(0) - pa[0])
+      n[1] = o[1] + (e.getY(0) - pa[1])
+      n[2] = o[2]
+      n[3] = o[3]
+    } else {
+      val ax = e.getX(0)
+      val ay = e.getY(0)
+      val bx = e.getX(1)
+      val by = e.getY(1)
+      val d0 = hypot(b0[0] - pa[0], b0[1] - pa[1])
+      if (d0 < 1f) return
+      val d1 = hypot(bx - ax, by - ay)
+      val w = anchoVista().toFloat()
+      val ancho = (o[2] * d1 / d0).coerceIn(w * 0.05f, w * 6f)
+      val esc = ancho / o[2]
+      val dT = atan2(by - ay, bx - ax) - atan2(b0[1] - pa[1], b0[0] - pa[0])
+      val m0x = (pa[0] + b0[0]) / 2f
+      val m0y = (pa[1] + b0[1]) / 2f
+      val vx = (o[0] - m0x) * esc
+      val vy = (o[1] - m0y) * esc
+      val c = cos(dT)
+      val s = sin(dT)
+      n[0] = (ax + bx) / 2f + vx * c - vy * s
+      n[1] = (ay + by) / 2f + vx * s + vy * c
+      n[2] = ancho
+      n[3] = o[3] + dT
+    }
+    synchronized(est.lock) { System.arraycopy(n, 0, est.pantalla[est.modo], 0, 4) }
     sincronizarSliders()
   }
 
@@ -491,6 +640,8 @@ class MainActivity : AppCompatActivity() {
     est.cuadricula = prefs.getBoolean("cuadricula", false)
     est.modoCerca = prefs.getBoolean("modoCerca", true)
     est.anchoM = prefs.getFloat("anchoM", 0.20f).coerceIn(MIN_CM / 100f, MAX_CM / 100f)
+    est.modo = prefs.getInt("modo", Estado.AR).coerceIn(0, 2)
+    brilloMaximo(est.modo == Estado.PANTALLA)
     sbOpacidad.progress = (est.opacidad * 100).roundToInt() - 5
     txtOpacidad.text = "${(est.opacidad * 100).roundToInt()}%"
     sincronizarSliders()
@@ -504,6 +655,7 @@ class MainActivity : AppCompatActivity() {
       .putInt("filtro", est.filtro)
       .putBoolean("cuadricula", est.cuadricula)
       .putBoolean("modoCerca", est.modoCerca)
+      .putInt("modo", est.modo)
       .putFloat("anchoM", synchronized(est.lock) { est.anchoM })
       .apply()
   }
