@@ -29,6 +29,8 @@ class Estado {
   @Volatile var fijada = false
   @Volatile var verSuperficie = false
   @Volatile var flash = false
+  /** Modo cerca: ratón óptico + giroscopio para acercarse a la hoja. */
+  @Volatile var modoCerca = true
 
   // --- pedidos de la UI que atiende el render ---
   @Volatile var toquePendiente: FloatArray? = null // (x, y) en píxeles para colocar

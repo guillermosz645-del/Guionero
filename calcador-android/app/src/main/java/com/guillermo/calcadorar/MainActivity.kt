@@ -18,8 +18,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import com.google.ar.core.CameraConfig
-import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import com.google.ar.core.examples.java.common.helpers.CameraPermissionHelper
@@ -46,6 +44,7 @@ class MainActivity : AppCompatActivity() {
 
   val est = Estado()
   lateinit var sesion: SesionAR
+  lateinit var giro: SensorGiro
   private lateinit var render: Render
 
   private lateinit var surface: GLSurfaceView
@@ -66,8 +65,8 @@ class MainActivity : AppCompatActivity() {
   private lateinit var btnFijar: Button
   private lateinit var btnSuperficie: Button
   private lateinit var btnFlash: Button
+  private lateinit var btnCerca: Button
 
-  private var configCamaraElegida = false
   private var original: Bitmap? = null
   private var lineas: Bitmap? = null
 
@@ -82,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     super.onCreate(savedInstanceState)
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+    giro = SensorGiro(this)
     sesion = SesionAR(this)
     sesion.alError = { e ->
       val m =
@@ -109,8 +109,14 @@ class MainActivity : AppCompatActivity() {
     SampleRender(surface, render, assets)
     lifecycle.addObserver(
       object : androidx.lifecycle.DefaultLifecycleObserver {
-        override fun onResume(owner: androidx.lifecycle.LifecycleOwner) = surface.onResume()
-        override fun onPause(owner: androidx.lifecycle.LifecycleOwner) = surface.onPause()
+        override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
+          giro.iniciar()
+          surface.onResume()
+        }
+        override fun onPause(owner: androidx.lifecycle.LifecycleOwner) {
+          surface.onPause()
+          giro.detener()
+        }
       }
     )
 
@@ -121,27 +127,8 @@ class MainActivity : AppCompatActivity() {
 
   // ---------------- ARCore ----------------
 
-  /** Autoenfoque, flash, superficies horizontales y verticales, y la mejor cámara disponible. */
+  /** Autoenfoque, flash y superficies horizontales y verticales (cámara por defecto de ARCore). */
   fun configurar(session: Session) {
-    if (!configCamaraElegida) {
-      configCamaraElegida = true
-      try {
-        val filtro =
-          CameraConfigFilter(session).setFacingDirection(CameraConfig.FacingDirection.BACK)
-        val lista = session.getSupportedCameraConfigs(filtro)
-        // Prioridad: textura más grande (más nitidez de cerca) y luego 60 fps.
-        val mejor =
-          lista.maxWithOrNull(
-            compareBy<CameraConfig>(
-              { it.textureSize.width * it.textureSize.height },
-              { it.fpsRange.upper }
-            )
-          )
-        if (mejor != null) session.setCameraConfig(mejor)
-      } catch (e: Exception) {
-        Log.w(TAG, "No se pudo elegir la configuración de cámara", e)
-      }
-    }
     aplicarConfig(session)
   }
 
@@ -190,6 +177,16 @@ class MainActivity : AppCompatActivity() {
     btnFijar = findViewById(R.id.lock)
     btnSuperficie = findViewById(R.id.planes)
     btnFlash = findViewById(R.id.torch)
+    btnCerca = findViewById(R.id.cerca)
+    btnCerca.setOnClickListener {
+      est.modoCerca = !est.modoCerca
+      refrescarBotones()
+      guardarAjustes()
+      aviso(
+        if (est.modoCerca) "Modo cerca activado: acércate a la hoja con confianza."
+        else "Modo cerca apagado: solo ARCore."
+      )
+    }
 
     findViewById<Button>(R.id.pick).setOnClickListener { elegirImagen.launch("image/*") }
     findViewById<Button>(R.id.hide).setOnClickListener {
@@ -309,6 +306,7 @@ class MainActivity : AppCompatActivity() {
     btnFijar.isSelected = est.fijada
     btnSuperficie.isSelected = est.verSuperficie
     btnFlash.isSelected = est.flash
+    btnCerca.isSelected = est.modoCerca
   }
 
   fun mostrarEstado(estado: String, pista: String?) {
@@ -491,6 +489,7 @@ class MainActivity : AppCompatActivity() {
     est.opacidad = prefs.getFloat("opacidad", 0.5f)
     est.filtro = prefs.getInt("filtro", 0).coerceIn(0, 2)
     est.cuadricula = prefs.getBoolean("cuadricula", false)
+    est.modoCerca = prefs.getBoolean("modoCerca", true)
     est.anchoM = prefs.getFloat("anchoM", 0.20f).coerceIn(MIN_CM / 100f, MAX_CM / 100f)
     sbOpacidad.progress = (est.opacidad * 100).roundToInt() - 5
     txtOpacidad.text = "${(est.opacidad * 100).roundToInt()}%"
@@ -504,6 +503,7 @@ class MainActivity : AppCompatActivity() {
       .putFloat("opacidad", est.opacidad)
       .putInt("filtro", est.filtro)
       .putBoolean("cuadricula", est.cuadricula)
+      .putBoolean("modoCerca", est.modoCerca)
       .putFloat("anchoM", synchronized(est.lock) { est.anchoM })
       .apply()
   }

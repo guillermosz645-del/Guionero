@@ -112,7 +112,8 @@
           android:layout_width="wrap_content"
           android:layout_height="wrap_content"
           android:orientation="horizontal">
-        <Button android:id="@+id/filter" style="@style/Boton" android:text="Original"/>
+        <Button android:id="@+id/cerca" style="@style/Boton" android:text="Modo cerca"/>
+        <Button android:id="@+id/filter" style="@style/Boton" android:layout_marginStart="8dp" android:text="Original"/>
         <Button android:id="@+id/mirror" style="@style/Boton" android:layout_marginStart="8dp" android:text="Espejo"/>
         <Button android:id="@+id/grid" style="@style/Boton" android:layout_marginStart="8dp" android:text="Cuadrícula"/>
         <Button android:id="@+id/lock" style="@style/Boton" android:layout_marginStart="8dp" android:text="Fijar"/>
