@@ -117,6 +117,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var ultM: DoubleArray? = null
   private var antM: DoubleArray? = null
   private var edadM = 99
+  /** Última pose final, girada con el giroscopio mientras no haya medición (para reubicarse). */
+  private var poseIner: DoubleArray? = null
 
   // ---- la hoja (orillas) ----
   private val ha = HojaAncla()
@@ -322,6 +324,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
       // la última pose buena por marcas, girada con el giroscopio (por si ARCore no ayuda)
       val propagada = propagarMarcas(giro)
+      poseIner?.let { pi ->
+        if (giro != null && usarGiro)
+          poseIner = Geo.pose(RastreoCercano.mul3(Geo.rot(pi), giro), doubleArrayOf(pi[9], pi[10], pi[11]))
+      }
 
       // orillas de la hoja: dónde está de verdad la hoja en este cuadro
       var poseBordes: DoubleArray? = null
@@ -352,13 +358,20 @@ class Render(private val act: MainActivity, private val est: Estado) :
         if (predM != null && marcas.total() > 0) poseMarcas = marcas.seguir(predM, radio)
         if (poseMarcas == null && propagada != null && marcas.total() > 0)
           poseMarcas = marcas.seguir(propagada, radio * 1.5)
+        if (poseMarcas == null && edadM >= 3 && cuadroN % 3 == 0L) {
+          // perdida de verdad (se tapó todo o ARCore brincó): relocalizar con el mapa de marcas
+          val base = ar ?: propagada ?: poseIner
+          if (base != null) poseMarcas = marcas.reubicar(base, 0.12)
+        }
         if (poseMarcas == null) edadM++
         else {
           antM = if (edadM == 1) ultM else null
           ultM = poseMarcas
           edadM = 1
           if (rastrea && anclaOk) {
-            ha.corregirMundo(poseMarcas, pFis, pAncla, 0.5)
+            // si ARCore quedó lejos (brincó o se perdió) se corrige de golpe; si no, a medias
+            val lejos = ar != null && Geo.distancia(ar, poseMarcas) > 0.01
+            ha.corregirMundo(poseMarcas, pFis, pAncla, if (lejos) 1.0 else 0.5)
             pHoja = Geo.componer(pAncla, ha.corr)
             ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis))
           }
@@ -387,6 +400,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
       } else {
         pose = ref
       }
+
+      if (pose != null) poseIner = pose.clone()
 
       // el mapa de marcas aprende: confirma las nuevas y agrega más cuando la pose es confiable
       if (pose != null && hayImagen && hayIntr) {
@@ -448,6 +463,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     ultM = null
     antM = null
     edadM = 99
+    poseIner = null
   }
 
   private fun dibujarImagen(render: SampleRender, m: FloatArray, opacidad: Float) {

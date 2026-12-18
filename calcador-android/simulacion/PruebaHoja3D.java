@@ -36,6 +36,8 @@ public class PruebaHoja3D {
   static boolean marcas = false;
   static int tray = 0;
   static double[][] cruces;
+  /** Cuadros en que algo tapa toda la vista (mano), y cuadro en que ARCore brinca 3 cm. */
+  static int tapaDesde = -1, tapaHasta = -1, salto = -1;
 
   public static void main(String[] a) throws Exception {
     long semilla = a.length > 0 ? Long.parseLong(a[0]) : 1;
@@ -46,6 +48,7 @@ public class PruebaHoja3D {
     if (a.length > 5) HC = Double.parseDouble(a[5]);
     if (a.length > 6) marcas = a[6].equals("1");
     if (a.length > 7) tray = Integer.parseInt(a[7]);
+    if (a.length > 8 && a[8].equals("1")) { tapaDesde = 200; tapaHasta = 232; salto = 215; }
     Random rm = new Random(77);
     cruces = new double[28][];
     for (int i = 0; i < cruces.length; i++)
@@ -69,7 +72,7 @@ public class PruebaHoja3D {
       double sr = alt < 0.15 ? 0.04 : 0.01;
       double[] dw = {r.nextGaussian() * sr, r.nextGaussian() * sr, r.nextGaussian() * sr};
       for (int i = 0; i < 3; i++) dw[i] = Math.toRadians(dw[i]);
-      double[] paso = Geo.pose(RastreoCercano_exp(dw), new double[] {r.nextGaussian() * s, r.nextGaussian() * s, r.nextGaussian() * s});
+      double[] paso = Geo.pose(RastreoCercano_exp(dw), new double[] {r.nextGaussian() * s + (f == salto ? 0.03 : 0), r.nextGaussian() * s, r.nextGaussian() * s + (f == salto ? -0.015 : 0)});
       drift = Geo.componer(paso, drift);
       double[] t = Twc[f].clone();
       for (int i = 9; i < 12; i++) t[i] *= 1.02;
@@ -83,14 +86,19 @@ public class PruebaHoja3D {
       for (int j = -1; j <= 1; j++) P[k++] = enTapa(0.08 * i, 0.06 * j);
 
     int fCol = 10;
-    Metodo viejo = new Metodo(false), nuevo = new Metodo(true), nuevoSinCerca = new Metodo(true);
-    nuevoSinCerca.conMarcas = true; // v4.3: marcas
+    Metodo viejo = new Metodo(true), nuevo = new Metodo(true), nuevoSinCerca = new Metodo(true);
+    viejo.conMarcas = true; // marcas como v4.3
+    nuevo.conMarcas = true;
+    nuevo.reubica = true; // v4.4: + relocalizador por votos
+    nuevoSinCerca.conMarcas = false; // solo orillas (v4.2)
     Metodo[] ms = {viejo, nuevo, nuevoSinCerca};
     double[][] errs = new double[3][NF];
+    double[][] jits = new double[3][NF];
     byte[] img = new byte[W * H];
     double[] giroPrev = null;
     for (int f = 0; f < NF; f++) {
       render(Twc[f], img, r);
+      if (f >= tapaDesde && f <= tapaHasta) for (int i = 0; i < img.length; i++) img[i] = (byte) (35 + r.nextInt(6));
       TWC_ACTUAL = Twc[f];
       if (png != null && f % 30 == 0) PruebaHoja.pintar(img, W, H, null, null, new File(png, String.format("s%03d.png", f)));
       double[] rot = null;
@@ -104,22 +112,24 @@ public class PruebaHoja3D {
         Metodo me = ms[m];
         if (f == fCol) me.colocar(img, Twc[f], pFis, P);
         else if (f > fCol) me.cuadro(img, pFis, rot, f);
-        if (f > fCol) errs[m][f] = me.error(Twc[f], P);
+        if (f > fCol) { errs[m][f] = me.error(Twc[f], P); jits[m][f] = me.jit; }
       }
       if (System.getenv("SERIE") != null && f > fCol && f % 10 == 0)
         System.out.printf("f%3d alt %4.1f cm | v41 %5.1f | v42 %5.1f orillas %d cerca modo %d alfa %.2f | sinCerca %5.1f%n", f, altura(Twc[f]) * 100,
             errs[0][f], errs[1][f], nuevo.ha.buenos, nuevo.cerca.modo, nuevo.cerca.alfaUsado, errs[2][f]);
     }
-    String[] nom = {"v4.1 (superficie)", "v4.2 (orillas)", "v4.3 (orillas+marcas)"};
+    String[] nom = {"marcas (v4.3)", "marcas+reubicar (v4.4)", "solo orillas (v4.2)"};
     System.out.printf("textura=%.1f trazos=%b sombra=%b  hoja medida: %.1f x %.1f cm (real papel 28 x 20, tapa 31 x 21.5)%n",
         texAmp, trazos, sombra, nuevo.ha.W * 100, nuevo.ha.H * 100);
     for (int m = 0; m < 3; m++) {
       System.out.printf("%-22s lejos %s | acercándose %s | cerca %s | alejándose %s | oculto %d%n", nom[m],
           tramo(errs[m], 11, 60), tramo(errs[m], 60, 150), tramo(errs[m], 150, 260), tramo(errs[m], 260, NF), ms[m].ocultos);
+    for (int mm = 0; mm < 2; mm++)
+      System.out.printf("  temblor %-22s lejos %s | 2 %s | 3 %s | 4 %s (mm de un cuadro al otro)%n", nom[mm], tramo(jits[mm], 12, 60), tramo(jits[mm], 60, 150), tramo(jits[mm], 150, 260), tramo(jits[mm], 260, NF));
     }
     System.out.printf("orillas vistas (v4.2): %s  reubicaciones %d%n", nuevo.resumenOrillas(), nuevo.ha.reubicaciones);
-    System.out.printf("v4.3: cuadros con pose por marcas %d/%d, marcas en mapa %d (confirmadas %d), tiempo marcas medio %.1f ms, peor %.1f ms%n",
-        nuevoSinCerca.framesMarcas, NF - fCol - 1, nuevoSinCerca.marcasR.total(), nuevoSinCerca.marcasR.confirmadas(), nuevoSinCerca.msSuma / Math.max(1, nuevoSinCerca.msN), nuevoSinCerca.msMax);
+    System.out.printf("v4.4: reubicaciones %d; cuadros con pose por marcas %d/%d, marcas en mapa %d (confirmadas %d), tiempo marcas medio %.1f ms, peor %.1f ms%n",
+        nuevo.reubicados, nuevo.framesMarcas, NF - fCol - 1, nuevo.marcasR.total(), nuevo.marcasR.confirmadas(), nuevo.msSuma / Math.max(1, nuevo.msN), nuevo.msMax);
   }
 
   static String tramo(double[] e, int a, int b) {
@@ -139,7 +149,12 @@ public class PruebaHoja3D {
     final RastreoCercano cerca = new RastreoCercano();
     final com.guillermo.calcadorar.RastreoMarcas marcasR = new com.guillermo.calcadorar.RastreoMarcas();
     boolean conMarcas = false;
+    boolean fusion = false;
+    boolean reubica = false;
+    double[] eAnt = null;
+    double jit = Double.NaN;
     int framesMarcas = 0;
+    int reubicados = 0;
     double[] ultM, antM;
     int edadM = 99;
     double msMax = 0, msSuma = 0; int msN = 0;
@@ -245,13 +260,18 @@ public class PruebaHoja3D {
         long t0 = System.nanoTime();
         marcasR.imagen(img, W, H, W, FX, FY, CX, CY);
         double radio = Math.min(40, 16 + 6 * Math.min(edadM, 4));
-        pm = marcasR.seguir(pb != null ? pb : ar, radio);
+        boolean orillasBuenas = pb != null && ha.buenos >= 3;
+        pm = marcasR.seguir(pb != null ? pb : ar, radio, fusion && orillasBuenas ? 4 : 1);
         if (pm == null && ultM != null && edadM <= 15) {
           // segunda predicción: la última pose buena, girada con el giroscopio (+ su velocidad)
           double[] pg = ultM.clone();
           if (rot != null) pg = Geo.pose(PruebaHoja3D.RastreoCercano_mul(Geo.rot(ultM), rot), new double[] {ultM[9], ultM[10], ultM[11]});
           if (antM != null && edadM == 1) for (int i = 9; i < 12; i++) pg[i] += 0.7 * (ultM[i] - antM[i]);
           pm = marcasR.seguir(pg, radio * 1.5);
+        }
+        if (pm == null && reubica && edadM >= 3 && f % 3 == 0) {
+          pm = marcasR.reubicar(ar, 0.12);
+          if (pm != null) reubicados++;
         }
         if (pm == null) edadM++;
         else {
@@ -261,9 +281,22 @@ public class PruebaHoja3D {
         }
         if (pm != null) {
           framesMarcas++;
-          ha.corregirMundo(pm, pFis, A, 0.5);
-          cerca.fijarPose(pm);
-          p = pm;
+          if (fusion) {
+            // ARCore pone el movimiento (suave, sin retraso); las marcas corrigen su desvío, más fuerte
+            // mientras más lejos esté (si ARCore brinca, se sigue a las marcas de inmediato)
+            double prof = Math.max(0.05, Math.abs(pm[10]));
+            double disc = Geo.distancia(ar, pm) * FX / prof + Math.toRadians(Geo.angulo(Geo.rot(ar), Geo.rot(pm))) * FX;
+            double beta = Math.max(0.15, Math.min(1.0, disc / 3.0));
+            ha.corregirMundo(pm, pFis, A, beta);
+            double[] pH = Geo.componer(A, ha.corr);
+            p = Geo.glAVision(Geo.componer(Geo.inversa(pH), pFis));
+          } else {
+            // si ARCore quedó lejos (brincó o se perdió), se corrige de golpe; si no, a medias
+            double b = reubica && Geo.distancia(ar, pm) > 0.01 ? 1.0 : 0.5;
+            ha.corregirMundo(pm, pFis, A, b);
+            p = pm;
+          }
+          cerca.fijarPose(p);
         }
         msMax = Math.max(msMax, (System.nanoTime() - t0) / 1e6);
         msSuma += (System.nanoTime() - t0) / 1e6; msN++;
@@ -286,14 +319,19 @@ public class PruebaHoja3D {
 
     /** Error medio (mm sobre el papel) entre donde se dibuja cada punto y donde debería verse. */
     double error(double[] TwcReal, double[][] P) {
-      if (pose == null) return Double.NaN;
-      double s = 0;
+      if (pose == null) { eAnt = null; jit = Double.NaN; return Double.NaN; }
+      double s = 0, ex = 0, ey = 0;
       for (int i = 0; i < P.length; i++) {
         double[] ue = proyecta(Geo.inversa(pose), X[i]);
         double[] ur = proyecta(Geo.inversa(TwcReal), P[i]);
         double z = Geo.componer(Geo.inversa(TwcReal), Geo.pose(Geo.identidad(), P[i]))[11];
         s += Math.hypot(ue[0] - ur[0], ue[1] - ur[1]) * z / FX * 1000;
+        ex += (ue[0] - ur[0]) * z / FX * 1000;
+        ey += (ue[1] - ur[1]) * z / FX * 1000;
       }
+      double[] e = {ex / P.length, ey / P.length};
+      jit = eAnt == null ? Double.NaN : Math.hypot(e[0] - eAnt[0], e[1] - eAnt[1]);
+      eAnt = e;
       return s / P.length;
     }
 

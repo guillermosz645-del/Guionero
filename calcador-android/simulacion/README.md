@@ -31,3 +31,13 @@ Hoja sobre la tapa de una laptop (1.8 cm sobre la mesa, 2° de inclinación), pa
 | Inclinando hasta 40°, de cerca y girando (trayectoria 1) | 0.2–9.1 / hasta 11.5 | 0.0–0.3 / 0.4 |
 | Muy de cerca (9 cm) | se oculta | 0.9 / 2.5 de cerca |
 | Sin marcas | igual que v4.2 | igual que v4.2 |
+
+## v4.4: auditoría y mejoras (mismo simulador; arg 9 = 1 tapa toda la vista 1 s y ARCore brinca 3 cm)
+
+| Cambio | Resultado en simulación | Se queda |
+| --- | --- | --- |
+| Relocalizador por votos (giro conocido + mapa de marcas) | tapado + brinco de ARCore: v4.3 nunca se recupera (49 mm); v4.4 vuelve a 0.3 mm | sí |
+| Afinar la posición de las marcas con cada vista | neutro en estas pruebas, ayuda en sesiones largas | sí |
+| Corrección de golpe si ARCore quedó a más de 1 cm | necesario para el relocalizador | sí |
+| Exigir paralaje (1.2 cm) antes de confirmar marcas | empeora de cerca: 1.0 a 14.7 mm | no (en 0) |
+| Fusión suave ARCore + marcas | más temblor (0.0 a 0.2 mm por cuadro) | no |

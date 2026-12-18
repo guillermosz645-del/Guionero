@@ -44,6 +44,12 @@ public final class RastreoMarcas {
     int fallas;
     int intentos;
     boolean fija;
+    /** Posición de la cámara (marco de la hoja) cuando se creó: para exigir paralaje al confirmar. */
+    double c0x;
+    double c0y;
+    double c0z;
+    /** Cuántas veces se ha afinado su posición. */
+    int afinada;
     // medición del cuadro actual
     boolean intentada;
     boolean medida;
@@ -64,6 +70,10 @@ public final class RastreoMarcas {
   private double cy;
 
   // ---- resultado del último cuadro ----
+  /** Cuánto debe moverse la cámara (m) antes de confirmar una marca. Probado: exigir paralaje retrasa
+   * las marcas nuevas justo al acercarse (empeora); lo de fuera del papel ya lo saca el ajuste robusto
+   * en cuanto la cámara se mueve. Se deja en 0. */
+  static final double BASE_CONFIRMAR = 0.0;
   /** Marcas (confirmadas) encontradas y usadas en la pose. */
   public int usadas;
   /** Marcas confirmadas que deberían verse. */
@@ -188,6 +198,14 @@ public final class RastreoMarcas {
    * @return la pose T_PC medida con las marcas, o null si no hubo suficientes
    */
   public double[] seguir(double[] pred, double radioPx) {
+    return seguir(pred, radioPx, 1);
+  }
+
+  /**
+   * @param pesoPrior cuánto pesa la predicción (1 = suave; mayor cuando la predicción es una medición
+   *     buena, por ejemplo las orillas de la hoja: así orillas y marcas se combinan)
+   */
+  public double[] seguir(double[] pred, double radioPx, double pesoPrior) {
     long t0 = System.nanoTime();
     double[] Tcp = Geo.inversa(pred);
     usadas = 0;
@@ -230,12 +248,15 @@ public final class RastreoMarcas {
     double[] res = null;
     if (nm >= 4) {
       boolean[] in = new boolean[nm];
-      double[] T = poseDesdePuntos(Tcp, mx, mz, mu, mv, nm, in);
+      double[] T = poseDesdePuntos(Tcp, mx, mz, mu, mv, nm, in, pesoPrior);
       if (T != null) {
         int ni = 0;
         for (boolean b : in) if (b) ni++;
         usadas = ni;
-        if (ni >= 4 && ni >= 0.5 * nm && rms < 1.6) res = Geo.inversa(T);
+        if (ni >= 4 && ni >= 0.5 * nm && rms < 1.6) {
+          res = Geo.inversa(T);
+          if (ni >= 6) afinar(T, in);
+        }
       }
     }
     ms = (System.nanoTime() - t0) / 1e6;
@@ -365,11 +386,11 @@ public final class RastreoMarcas {
    * Pose T_CP que mejor reproyecta los puntos del papel (x, z) en las posiciones medidas (u, v).
    * Robusta (primero Huber, luego Tukey) y con un empuje suave hacia la inicial.
    */
-  private double[] poseDesdePuntos(double[] T0, double[] mx, double[] mz, double[] mu, double[] mv, int n, boolean[] in) {
+  private double[] poseDesdePuntos(double[] T0, double[] mx, double[] mz, double[] mu, double[] mv, int n, boolean[] in, double pesoPrior) {
     double[] T = T0.clone();
     double dist = Math.max(0.03, RastreoCercano.len(new double[] {T[9], T[10], T[11]}));
-    double wr = 1.0 / Math.toRadians(0.5);
-    double wt = 1.0 / (0.03 * dist);
+    double wr = pesoPrior / Math.toRadians(0.5);
+    double wt = pesoPrior / (0.03 * dist);
     double[] r0 = residuos(T, T0, mx, mz, mu, mv, n, wr, wt);
     if (r0 == null) return null;
     double[] w = new double[2 * n];
@@ -453,6 +474,37 @@ public final class RastreoMarcas {
     return r;
   }
 
+  /**
+   * Afina la posición de cada marca usada con lo que se midió en este cuadro (promedio que se va
+   * cerrando, como el refinamiento de puntos de PTAM pero sabiendo que están en el plano). Cambios
+   * grandes se ignoran: serían errores de esta medición, no de la marca.
+   */
+  private void afinar(double[] Tcp, boolean[] in) {
+    double[] Tpc = Geo.inversa(Tcp);
+    double[] R = Geo.rot(Tpc);
+    int k = 0;
+    for (Marca m : mapa) {
+      if (!m.fija || !m.medida) continue;
+      boolean ok = k < in.length && in[k];
+      k++;
+      if (!ok) continue;
+      double[] d = {(m.mu - cx) / fx, (m.mv - cy) / fy, 1};
+      double[] dw = RastreoCercano.mulv(R, d);
+      if (Math.abs(dw[1]) < 1e-6) continue;
+      double lam = -Tpc[10] / dw[1];
+      if (lam <= 0) continue;
+      double x = Tpc[9] + lam * dw[0];
+      double z = Tpc[11] + lam * dw[2];
+      double dx = x - m.x;
+      double dz = z - m.z;
+      if (Math.hypot(dx, dz) > 0.002) continue;
+      int n = Math.min(m.afinada + 2, 30);
+      m.x += dx / n;
+      m.z += dz / n;
+      m.afinada++;
+    }
+  }
+
   // =====================================================================================
   // Mantenimiento del mapa
   // =====================================================================================
@@ -463,6 +515,9 @@ public final class RastreoMarcas {
    */
   public void confirmar(double[] Tpc) {
     double[] Tcp = Geo.inversa(Tpc);
+    double camx = Tpc[9];
+    double camy = Tpc[10];
+    double camz = Tpc[11];
     double[] p = new double[2];
     for (int i = mapa.size() - 1; i >= 0; i--) {
       Marca m = mapa.get(i);
@@ -471,15 +526,17 @@ public final class RastreoMarcas {
         if (e < 2.5) {
           m.vistas++;
           m.fallas = 0;
-          if (!m.fija && m.vistas >= CONFIRMAR) m.fija = true;
+          double base = Math.sqrt((camx - m.c0x) * (camx - m.c0x) + (camy - m.c0y) * (camy - m.c0y) + (camz - m.c0z) * (camz - m.c0z));
+          if (!m.fija && m.vistas >= CONFIRMAR && base >= BASE_CONFIRMAR) m.fija = true;
         } else {
           m.fallas += m.fija ? 1 : 2;
         }
       } else if (m.intentada && !m.medida) {
         m.fallas++;
       }
-      boolean borrar = m.fija ? m.fallas > 45 : (m.fallas > 4 || (m.intentos > 12 && m.vistas < 3));
+      boolean borrar = m.fija ? m.fallas > 45 : (m.fallas > 4 || (m.intentos > 20 && m.vistas < 0.3 * m.intentos));
       if (m.fija && m.intentos > 40 && m.vistas < 0.25 * m.intentos) borrar = true;
+      if (!m.fija && m.intentos > 90) borrar = true; // nunca hubo paralaje suficiente: se vuelve a intentar luego
       if (borrar) mapa.remove(i);
     }
   }
@@ -492,72 +549,12 @@ public final class RastreoMarcas {
     agregadas = 0;
     if (mapa.size() >= MAXM) return;
     double[] Tcp = Geo.inversa(Tpc);
-    int l = 1;
-    int w = nw[l];
-    int h = nh[l];
-    float[] I = niv[l];
-    // Shi-Tomasi: menor valor propio del tensor de estructura (ventana 5x5) en el nivel 1
-    double[] ixx = new double[(w + 1) * (h + 1)];
-    double[] iyy = new double[(w + 1) * (h + 1)];
-    double[] ixy = new double[(w + 1) * (h + 1)];
-    for (int y = 0; y < h; y++) {
-      double a = 0;
-      double b = 0;
-      double c = 0;
-      for (int x = 0; x < w; x++) {
-        double gx = 0;
-        double gy = 0;
-        if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
-          gx = 0.5 * (I[y * w + x + 1] - I[y * w + x - 1]);
-          gy = 0.5 * (I[(y + 1) * w + x] - I[(y - 1) * w + x]);
-        }
-        a += gx * gx;
-        b += gy * gy;
-        c += gx * gy;
-        int o = (y + 1) * (w + 1) + x + 1;
-        ixx[o] = ixx[o - (w + 1)] + a;
-        iyy[o] = iyy[o - (w + 1)] + b;
-        ixy[o] = ixy[o - (w + 1)] + c;
-      }
-    }
-    // la mejor esquina de cada celda de 20x20 (nivel 1)
-    int C = 20;
-    int ncx = w / C;
-    int ncy = h / C;
-    double[] cand = new double[ncx * ncy * 3];
-    int nc = 0;
-    double maxL = 0;
-    for (int gyc = 0; gyc < ncy; gyc++)
-      for (int gxc = 0; gxc < ncx; gxc++) {
-        double best = 0;
-        int bx = -1;
-        int by = -1;
-        for (int y = gyc * C + 3; y < (gyc + 1) * C - 3; y++)
-          for (int x = gxc * C + 3; x < (gxc + 1) * C - 3; x++) {
-            double sxx = suma(ixx, w, x - 2, y - 2, x + 3, y + 3);
-            double syy = suma(iyy, w, x - 2, y - 2, x + 3, y + 3);
-            double sxy = suma(ixy, w, x - 2, y - 2, x + 3, y + 3);
-            double tr = (sxx + syy) / 2;
-            double lam = tr - Math.sqrt((sxx - syy) * (sxx - syy) / 4 + sxy * sxy);
-            if (lam > best) {
-              best = lam;
-              bx = x;
-              by = y;
-            }
-          }
-        if (bx >= 0) {
-          cand[3 * nc] = 2 * bx + 0.5;
-          cand[3 * nc + 1] = 2 * by + 0.5;
-          cand[3 * nc + 2] = best;
-          nc++;
-          maxL = Math.max(maxL, best);
-        }
-      }
-    // de la más fuerte a la más débil
+    double[] es = esquinas();
+    int nc = es.length / 3;
+    double maxL = nc > 0 ? es[2] : 0;
+    double[] cand = es;
     Integer[] ix = new Integer[nc];
     for (int i = 0; i < nc; i++) ix[i] = i;
-    final double[] cc = cand;
-    Arrays.sort(ix, (a, b) -> Double.compare(cc[3 * b + 2], cc[3 * a + 2]));
     double umbral = Math.max(400, 0.04 * maxL);
     double[] p = new double[2];
     // marcas existentes en la imagen (para no repetir)
@@ -588,10 +585,163 @@ public final class RastreoMarcas {
       if (esc <= 0) continue;
       m.s = 1.0 / esc; // ~1 píxel por muestra al crearla
       if (!extraer(m, Tcp)) continue;
+      m.c0x = Tpc[9];
+      m.c0y = Tpc[10];
+      m.c0z = Tpc[11];
       mapa.add(m);
       ocupadas.add(new double[] {u, v});
       agregadas++;
     }
+  }
+
+  /**
+   * Esquinas fuertes (Shi-Tomasi: menor valor propio del tensor de estructura, ventana 5x5) en el
+   * nivel 1, la mejor de cada celda. Devuelve (u, v, fuerza) en píxeles del nivel 0, de la más fuerte
+   * a la más débil.
+   */
+  double[] esquinas() {
+    int l = 1;
+    int w = nw[l];
+    int h = nh[l];
+    float[] I = niv[l];
+    double[] ixx = new double[(w + 1) * (h + 1)];
+    double[] iyy = new double[(w + 1) * (h + 1)];
+    double[] ixy = new double[(w + 1) * (h + 1)];
+    for (int y = 0; y < h; y++) {
+      double a = 0;
+      double b = 0;
+      double c = 0;
+      for (int x = 0; x < w; x++) {
+        double gx = 0;
+        double gy = 0;
+        if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+          gx = 0.5 * (I[y * w + x + 1] - I[y * w + x - 1]);
+          gy = 0.5 * (I[(y + 1) * w + x] - I[(y - 1) * w + x]);
+        }
+        a += gx * gx;
+        b += gy * gy;
+        c += gx * gy;
+        int o = (y + 1) * (w + 1) + x + 1;
+        ixx[o] = ixx[o - (w + 1)] + a;
+        iyy[o] = iyy[o - (w + 1)] + b;
+        ixy[o] = ixy[o - (w + 1)] + c;
+      }
+    }
+    int C = 20;
+    int ncx = w / C;
+    int ncy = h / C;
+    double[] cand = new double[ncx * ncy * 3];
+    int nc = 0;
+    for (int gyc = 0; gyc < ncy; gyc++)
+      for (int gxc = 0; gxc < ncx; gxc++) {
+        double best = 0;
+        int bx = -1;
+        int by = -1;
+        for (int y = gyc * C + 3; y < (gyc + 1) * C - 3; y++)
+          for (int x = gxc * C + 3; x < (gxc + 1) * C - 3; x++) {
+            double sxx = suma(ixx, w, x - 2, y - 2, x + 3, y + 3);
+            double syy = suma(iyy, w, x - 2, y - 2, x + 3, y + 3);
+            double sxy = suma(ixy, w, x - 2, y - 2, x + 3, y + 3);
+            double tr = (sxx + syy) / 2;
+            double lam = tr - Math.sqrt((sxx - syy) * (sxx - syy) / 4 + sxy * sxy);
+            if (lam > best) {
+              best = lam;
+              bx = x;
+              by = y;
+            }
+          }
+        if (bx >= 0) {
+          cand[3 * nc] = 2 * bx + 0.5;
+          cand[3 * nc + 1] = 2 * by + 0.5;
+          cand[3 * nc + 2] = best;
+          nc++;
+        }
+      }
+    Integer[] ix = new Integer[nc];
+    for (int i = 0; i < nc; i++) ix[i] = i;
+    final double[] cc = cand;
+    Arrays.sort(ix, (a, b) -> Double.compare(cc[3 * b + 2], cc[3 * a + 2]));
+    double[] out = new double[3 * nc];
+    for (int i = 0; i < nc; i++) System.arraycopy(cand, 3 * ix[i], out, 3 * i, 3);
+    return out;
+  }
+
+  /** Veces que se recuperó la pose con reubicar(). */
+  public int reubicaciones = 0;
+
+  /**
+   * Relocalizador: la predicción quedó lejos (se tapó todo, ARCore brincó). El giro de la cámara sí
+   * se conoce bien (giroscopio/ARCore); con él se proyectan al papel las esquinas que se ven ahora y
+   * cada pareja (esquina, marca del mapa) "vota" por cuánto está corrida la posición. El corrimiento
+   * con más votos se verifica siguiendo las marcas desde ahí. Prueba también alturas un poco
+   * distintas (la altura predicha puede estar mal).
+   *
+   * @return la pose T_PC recuperada, o null
+   */
+  public double[] reubicar(double[] pred, double maxCorrimiento) {
+    if (confirmadas() < 5) return null;
+    double[] es = esquinas();
+    int nc = Math.min(40, es.length / 3);
+    if (nc < 5) return null;
+    double[] umbralL = {Math.max(400, 0.04 * (nc > 0 ? es[2] : 0))};
+    double bin = 0.004;
+    int nb = (int) Math.ceil(2 * maxCorrimiento / bin) + 1;
+    double[] R = Geo.rot(pred);
+    for (double fh : new double[] {1.0, 0.85, 1.18}) {
+      double[] cam = {pred[9], pred[10] * fh, pred[11]};
+      if (cam[1] <= 0.02) continue;
+      // esquinas proyectadas al papel con el giro conocido y la posición predicha
+      double[] px = new double[nc];
+      double[] pz = new double[nc];
+      int np = 0;
+      for (int i = 0; i < nc; i++) {
+        if (es[3 * i + 2] < umbralL[0]) break;
+        double[] d = {(es[3 * i] - cx) / fx, (es[3 * i + 1] - cy) / fy, 1};
+        double[] dw = RastreoCercano.mulv(R, d);
+        if (dw[1] > -1e-6) continue;
+        double lam = -cam[1] / dw[1];
+        px[np] = cam[0] + lam * dw[0];
+        pz[np] = cam[2] + lam * dw[2];
+        np++;
+      }
+      if (np < 5) continue;
+      int[] votos = new int[nb * nb];
+      for (Marca m : mapa) {
+        if (!m.fija) continue;
+        for (int i = 0; i < np; i++) {
+          double sx = m.x - px[i];
+          double sz = m.z - pz[i];
+          if (Math.abs(sx) > maxCorrimiento || Math.abs(sz) > maxCorrimiento) continue;
+          int bx = (int) Math.round((sx + maxCorrimiento) / bin);
+          int bz = (int) Math.round((sz + maxCorrimiento) / bin);
+          votos[bz * nb + bx]++;
+        }
+      }
+      // pico (sumando vecinos, por si cae entre dos casillas)
+      int mejor = 0;
+      int mbx = 0;
+      int mbz = 0;
+      for (int bz = 1; bz < nb - 1; bz++)
+        for (int bx = 1; bx < nb - 1; bx++) {
+          int v = 0;
+          for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) v += votos[(bz + dz) * nb + bx + dx];
+          if (v > mejor) {
+            mejor = v;
+            mbx = bx;
+            mbz = bz;
+          }
+        }
+      if (mejor < 4) continue;
+      double sx = mbx * bin - maxCorrimiento;
+      double sz = mbz * bin - maxCorrimiento;
+      double[] cand = Geo.pose(R, new double[] {cam[0] + sx, cam[1], cam[2] + sz});
+      double[] r = seguir(cand, 14);
+      if (r != null && usadas >= 5) {
+        reubicaciones++;
+        return r;
+      }
+    }
+    return null;
   }
 
   private static double suma(double[] S, int w, int x0, int y0, int x1, int y1) {
