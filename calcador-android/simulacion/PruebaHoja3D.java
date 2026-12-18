@@ -32,6 +32,10 @@ public class PruebaHoja3D {
   static boolean trazos = false, sombra = false;
   /** Altura (m) a la que se dibuja de cerca. */
   static double HC = 0.13;
+  /** Marcas de lápiz/tape en el papel y trayectoria (0: original, 1: con inclinaciones fuertes). */
+  static boolean marcas = false;
+  static int tray = 0;
+  static double[][] cruces;
 
   public static void main(String[] a) throws Exception {
     long semilla = a.length > 0 ? Long.parseLong(a[0]) : 1;
@@ -40,6 +44,12 @@ public class PruebaHoja3D {
     sombra = a.length > 3 && a[3].equals("1");
     File png = a.length > 4 && !a[4].equals("-") ? new File(a[4]) : null;
     if (a.length > 5) HC = Double.parseDouble(a[5]);
+    if (a.length > 6) marcas = a[6].equals("1");
+    if (a.length > 7) tray = Integer.parseInt(a[7]);
+    Random rm = new Random(77);
+    cruces = new double[28][];
+    for (int i = 0; i < cruces.length; i++)
+      cruces[i] = new double[] {(rm.nextDouble() - .5) * 0.25, (rm.nextDouble() - .5) * 0.17, rm.nextDouble() * Math.PI, rm.nextInt(3)};
     if (png != null) png.mkdirs();
     Random r = new Random(semilla);
     Rl = rotX(TAPA_INCL);
@@ -74,7 +84,7 @@ public class PruebaHoja3D {
 
     int fCol = 10;
     Metodo viejo = new Metodo(false), nuevo = new Metodo(true), nuevoSinCerca = new Metodo(true);
-    nuevoSinCerca.usarCerca = false;
+    nuevoSinCerca.conMarcas = true; // v4.3: marcas
     Metodo[] ms = {viejo, nuevo, nuevoSinCerca};
     double[][] errs = new double[3][NF];
     byte[] img = new byte[W * H];
@@ -100,7 +110,7 @@ public class PruebaHoja3D {
         System.out.printf("f%3d alt %4.1f cm | v41 %5.1f | v42 %5.1f orillas %d cerca modo %d alfa %.2f | sinCerca %5.1f%n", f, altura(Twc[f]) * 100,
             errs[0][f], errs[1][f], nuevo.ha.buenos, nuevo.cerca.modo, nuevo.cerca.alfaUsado, errs[2][f]);
     }
-    String[] nom = {"v4.1 (superficie)", "v4.2 (hoja)", "v4.2 sin modo cerca"};
+    String[] nom = {"v4.1 (superficie)", "v4.2 (orillas)", "v4.3 (orillas+marcas)"};
     System.out.printf("textura=%.1f trazos=%b sombra=%b  hoja medida: %.1f x %.1f cm (real papel 28 x 20, tapa 31 x 21.5)%n",
         texAmp, trazos, sombra, nuevo.ha.W * 100, nuevo.ha.H * 100);
     for (int m = 0; m < 3; m++) {
@@ -108,6 +118,8 @@ public class PruebaHoja3D {
           tramo(errs[m], 11, 60), tramo(errs[m], 60, 150), tramo(errs[m], 150, 260), tramo(errs[m], 260, NF), ms[m].ocultos);
     }
     System.out.printf("orillas vistas (v4.2): %s  reubicaciones %d%n", nuevo.resumenOrillas(), nuevo.ha.reubicaciones);
+    System.out.printf("v4.3: cuadros con pose por marcas %d/%d, marcas en mapa %d (confirmadas %d), tiempo marcas medio %.1f ms, peor %.1f ms%n",
+        nuevoSinCerca.framesMarcas, NF - fCol - 1, nuevoSinCerca.marcasR.total(), nuevoSinCerca.marcasR.confirmadas(), nuevoSinCerca.msSuma / Math.max(1, nuevoSinCerca.msN), nuevoSinCerca.msMax);
   }
 
   static String tramo(double[] e, int a, int b) {
@@ -125,6 +137,12 @@ public class PruebaHoja3D {
     boolean usarCerca = true;
     final HojaAncla ha = new HojaAncla();
     final RastreoCercano cerca = new RastreoCercano();
+    final com.guillermo.calcadorar.RastreoMarcas marcasR = new com.guillermo.calcadorar.RastreoMarcas();
+    boolean conMarcas = false;
+    int framesMarcas = 0;
+    double[] ultM, antM;
+    int edadM = 99;
+    double msMax = 0, msSuma = 0; int msN = 0;
     double[] A; // ancla en el mundo de ARCore
     double[][] X; // puntos del dibujo en el marco del ancla
     double[] pose; // cámara en el marco del ancla (visión)
@@ -158,6 +176,11 @@ public class PruebaHoja3D {
         pose = Geo.glAVision(Geo.componer(Geo.inversa(A), pFis));
       }
       cerca.fijarPose(pose);
+      if (conMarcas) {
+        marcasR.reiniciar();
+        marcasR.imagen(img, W, H, W, FX, FY, CX, CY);
+        marcasR.agregar(pose, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 30);
+      }
       // cada punto del dibujo: donde lo ve el método al colocarlo (rayo por su píxel)
       X = new double[P.length][];
       for (int i = 0; i < P.length; i++) {
@@ -174,6 +197,7 @@ public class PruebaHoja3D {
       if (hoja && f % 30 == 0) {
         double fe = ha.revisarEscala(A, pFis);
         if (fe != 1) {
+          marcasR.escalar(fe);
           for (double[] x : X) for (int i = 0; i < 3; i++) x[i] *= fe;
           if (cerca.tienePose()) {
             double[] p = cerca.pose();
@@ -216,13 +240,48 @@ public class PruebaHoja3D {
       }
       double alfa = pb != null ? ha.alfa() : -1;
       double[] p = null;
-      if (usarCerca && cerca.confiable()) {
+      double[] pm = null;
+      if (conMarcas) {
+        long t0 = System.nanoTime();
+        marcasR.imagen(img, W, H, W, FX, FY, CX, CY);
+        double radio = Math.min(40, 16 + 6 * Math.min(edadM, 4));
+        pm = marcasR.seguir(pb != null ? pb : ar, radio);
+        if (pm == null && ultM != null && edadM <= 15) {
+          // segunda predicción: la última pose buena, girada con el giroscopio (+ su velocidad)
+          double[] pg = ultM.clone();
+          if (rot != null) pg = Geo.pose(PruebaHoja3D.RastreoCercano_mul(Geo.rot(ultM), rot), new double[] {ultM[9], ultM[10], ultM[11]});
+          if (antM != null && edadM == 1) for (int i = 9; i < 12; i++) pg[i] += 0.7 * (ultM[i] - antM[i]);
+          pm = marcasR.seguir(pg, radio * 1.5);
+        }
+        if (pm == null) edadM++;
+        else {
+          antM = edadM == 1 ? ultM : null;
+          ultM = pm;
+          edadM = 1;
+        }
+        if (pm != null) {
+          framesMarcas++;
+          ha.corregirMundo(pm, pFis, A, 0.5);
+          cerca.fijarPose(pm);
+          p = pm;
+        }
+        msMax = Math.max(msMax, (System.nanoTime() - t0) / 1e6);
+        msSuma += (System.nanoTime() - t0) / 1e6; msN++;
+      }
+      if (pm != null) {
+        // listo: las marcas mandan
+      } else if (usarCerca && cerca.confiable()) {
         if (Math.abs(ar[10]) > 0.40) cerca.fijarPose(ar);
         else cerca.procesar(img, W, H, W, FX, FY, CX, CY, rot, ar, true, alfa);
         if (cerca.tienePose() && !cerca.perdido) p = cerca.pose();
       } else p = ar;
       if (p == null) ocultos++;
       pose = p;
+      if (conMarcas && p != null) {
+        marcasR.confirmar(p);
+        boolean confiable = pm != null || (pb != null && ha.buenos >= 3);
+        if (confiable && f % 2 == 0 && marcasR.usadas < 20) marcasR.agregar(p, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
+      }
     }
 
     /** Error medio (mm sobre el papel) entre donde se dibuja cada punto y donde debería verse. */
@@ -259,6 +318,7 @@ public class PruebaHoja3D {
 
   /** Cámara: sobre la hoja, se acerca, dibuja de cerca, se aleja. */
   static double[] trayectoria(int f, Random r) {
+    if (tray == 1) return trayectoriaInclinada(f);
     double[] C, T;
     double ph = f * 0.05;
     if (f < 60) {
@@ -293,6 +353,30 @@ public class PruebaHoja3D {
     return Geo.pose(R, C);
   }
 
+  /** Mirando de frente, luego inclinando hasta ~40° sobre la hoja, de cerca y girando el celular. */
+  static double[] trayectoriaInclinada(int f) {
+    double el, az, dist, roll;
+    double[] T;
+    if (f < 60) { el = 85; az = 90; dist = 0.33; roll = 0; T = new double[] {0, TAPA_Y, 0}; }
+    else if (f < 150) { double u = (f - 60) / 90.0; el = 85 - 45 * u; az = 90 + 50 * Math.sin(u * Math.PI); dist = 0.33 - 0.08 * u; roll = 0; T = new double[] {0.03 * u, TAPA_Y, 0.02 * u}; }
+    else if (f < 240) { double u = (f - 150) / 90.0; el = 40 + 15 * u; az = 90 - 40 * Math.sin(u * Math.PI); dist = 0.25 - 0.12 * u; roll = 35 * Math.sin(u * Math.PI); T = new double[] {0.03 + 0.03 * u, TAPA_Y, 0.02}; }
+    else if (f < 300) { double u = (f - 240) / 60.0; el = 55 + 30 * u; az = 90; dist = 0.13; roll = -25 * Math.sin(u * Math.PI); T = new double[] {0.06 - 0.02 * u, TAPA_Y, 0.02 - 0.03 * u}; }
+    else { double u = (f - 300) / 30.0; el = 85; az = 90; dist = 0.13 + 0.2 * u; roll = 0; T = new double[] {0.04 * (1 - u), TAPA_Y, -0.01 * (1 - u)}; }
+    double e = Math.toRadians(el), z = Math.toRadians(az);
+    double[] C = {T[0] + dist * Math.cos(e) * Math.cos(z), T[1] + dist * Math.sin(e), T[2] + dist * Math.cos(e) * Math.sin(z)};
+    for (int i = 0; i < 3; i++) C[i] += 0.001 * Math.sin(f * 0.9 + i);
+    double[] zc = RastreoCercano_norm(new double[] {T[0] - C[0], T[1] - C[1], T[2] - C[2]});
+    double[] hint = {0, 0, 1};
+    double hz = RastreoCercano_dot(hint, zc);
+    double[] y = RastreoCercano_norm(new double[] {hint[0] - hz * zc[0], hint[1] - hz * zc[1], hint[2] - hz * zc[2]});
+    double[] x = RastreoCercano_cross(y, zc);
+    double cr = Math.cos(Math.toRadians(roll)), sr = Math.sin(Math.toRadians(roll));
+    double[] x2 = {cr * x[0] + sr * y[0], cr * x[1] + sr * y[1], cr * x[2] + sr * y[2]};
+    double[] y2 = {-sr * x[0] + cr * y[0], -sr * x[1] + cr * y[1], -sr * x[2] + cr * y[2]};
+    double[] R = {x2[0], y2[0], zc[0], x2[1], y2[1], zc[1], x2[2], y2[2], zc[2]};
+    return Geo.pose(R, C);
+  }
+
   static void render(double[] Twc, byte[] img, Random r) {
     double[] R = Geo.rot(Twc);
     double[] C = {Twc[9], Twc[10], Twc[11]};
@@ -320,6 +404,7 @@ public class PruebaHoja3D {
           if (tapa && Math.abs(la) < PAPEL_A && Math.abs(lb) < PAPEL_B) {
             v = 212 - 10 * lb / PAPEL_B + texAmp * tex(texPapel, TP, (la + 0.15) / 0.0005, (lb + 0.15) / 0.0005);
             if (trazos && enTrazo(la, lb)) v *= 0.45;
+            if (marcas) v *= marca(la, lb);
           } else if (tapa) {
             v = 178 + 2 * tex(texPapel, TP, la / 0.002 + 300, lb / 0.002 + 300);
           } else {
@@ -338,6 +423,25 @@ public class PruebaHoja3D {
         v += r.nextGaussian() * 1.5;
         img[j * W + i] = (byte) Math.max(0, Math.min(255, Math.round(v)));
       }
+  }
+
+  /** Multiplicador de luz por las marcas: cruces y puntos de lápiz, y dos pedazos de tape. */
+  static double marca(double a, double b) {
+    double m = 1;
+    // tape (más oscurito y con orilla)
+    for (double[] t : new double[][] {{-0.09, 0.06}, {0.10, -0.07}}) {
+      double da = Math.abs(a - t[0]), db = Math.abs(b - t[1]);
+      if (da < 0.011 && db < 0.007) m *= (da > 0.0105 || db > 0.0065) ? 0.8 : 0.93;
+    }
+    for (double[] c : cruces) {
+      double da = a - c[0], db = b - c[1];
+      if (Math.abs(da) > 0.006 || Math.abs(db) > 0.006) continue;
+      double ca = Math.cos(c[2]), sa = Math.sin(c[2]);
+      double u = ca * da + sa * db, w = -sa * da + ca * db;
+      if (c[3] == 2) { if (Math.hypot(da, db) < 0.0011) m *= 0.5; }
+      else if ((Math.abs(u) < 0.00035 && Math.abs(w) < 0.004) || (Math.abs(w) < 0.00035 && Math.abs(u) < 0.004)) m *= 0.5;
+    }
+    return m;
   }
 
   static boolean enTrazo(double a, double b) {

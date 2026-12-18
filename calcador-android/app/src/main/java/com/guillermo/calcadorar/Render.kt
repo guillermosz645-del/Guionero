@@ -109,6 +109,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
     private set
   var msCerca = 0.0
     private set
+  private var msMarcas = 0.0
+
+  // ---- marcas en la hoja (cruces de lápiz, tape, trazos) ----
+  val marcas = RastreoMarcas()
+  /** Última pose buena por marcas, la anterior y cuántos cuadros hace. */
+  private var ultM: DoubleArray? = null
+  private var antM: DoubleArray? = null
+  private var edadM = 99
 
   // ---- la hoja (orillas) ----
   private val ha = HojaAncla()
@@ -246,6 +254,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       cerca.reiniciar()
       hoja = false
       ha.reiniciar()
+      olvidarMarcas()
       buscar = 0
       candidato = null
     }
@@ -297,6 +306,9 @@ class Render(private val act: MainActivity, private val est: Estado) :
         val f = ha.revisarEscala(pAncla, pFis)
         if (f != 1.0) {
           est.escalar(f.toFloat())
+          marcas.escalar(f)
+          ultM?.let { for (i in 9..11) it[i] *= f }
+          antM = null
           if (cerca.tienePose()) {
             val p = cerca.pose()
             for (i in 9..11) p[i] *= f
@@ -308,11 +320,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
       var ar: DoubleArray? =
         if (rastrea && anclaOk) Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis)) else null
 
+      // la última pose buena por marcas, girada con el giroscopio (por si ARCore no ayuda)
+      val propagada = propagarMarcas(giro)
+
       // orillas de la hoja: dónde está de verdad la hoja en este cuadro
       var poseBordes: DoubleArray? = null
       if (hoja && hayImagen && hayIntr) {
         val pred =
-          ar ?: if (cerca.tienePose() && !cerca.perdido) cerca.pose() else null
+          ar ?: propagada ?: if (cerca.tienePose() && !cerca.perdido) cerca.pose() else null
         if (pred != null) {
           val (fx, fy, cx, cy) = intr.toList()
           poseBordes =
@@ -326,12 +341,43 @@ class Render(private val act: MainActivity, private val est: Estado) :
           }
         }
       }
+      // marcas en el papel: la referencia más precisa, de lejos, de cerca y con el celular inclinado
+      var poseMarcas: DoubleArray? = null
+      if (hayImagen && hayIntr) {
+        val (fx, fy, cx, cy) = intr.toList()
+        val t0 = System.nanoTime()
+        marcas.imagen(yBuf, imgW, imgH, imgStride, fx, fy, cx, cy)
+        val radio = min(40.0, 16.0 + 6.0 * min(edadM, 4))
+        val predM = poseBordes ?: ar ?: propagada
+        if (predM != null && marcas.total() > 0) poseMarcas = marcas.seguir(predM, radio)
+        if (poseMarcas == null && propagada != null && marcas.total() > 0)
+          poseMarcas = marcas.seguir(propagada, radio * 1.5)
+        if (poseMarcas == null) edadM++
+        else {
+          antM = if (edadM == 1) ultM else null
+          ultM = poseMarcas
+          edadM = 1
+          if (rastrea && anclaOk) {
+            ha.corregirMundo(poseMarcas, pFis, pAncla, 0.5)
+            pHoja = Geo.componer(pAncla, ha.corr)
+            ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis))
+          }
+          cerca.fijarPose(poseMarcas)
+        }
+        val ms = (System.nanoTime() - t0) / 1e6
+        msMarcas = if (msMarcas == 0.0) ms else 0.9 * msMarcas + 0.1 * ms
+      }
+
       val alfaBordes = if (poseBordes != null) ha.alfa() else -1.0
       val ref = if (poseBordes != null) (ar ?: poseBordes) else ar
 
       // pose de la cámara respecto a la hoja (convención visión) que se usará para dibujar
       var pose: DoubleArray? = null
-      if (est.modoCerca && cerca.confiable()) {
+      if (poseMarcas != null) {
+        pose = poseMarcas
+      } else if (edadM <= 20 && ar != null) {
+        pose = ar // las marcas se taparon hace un momento: ARCore (recién corregido) sostiene
+      } else if (est.modoCerca && cerca.confiable()) {
         if (ref != null && abs(ref[10]) > LEJOS && (poseBordes != null || ar != null)) {
           cerca.fijarPose(ref) // lejos: ARCore y las orillas bastan
         } else {
@@ -340,6 +386,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
         if (cerca.tienePose() && !cerca.perdido) pose = cerca.pose()
       } else {
         pose = ref
+      }
+
+      // el mapa de marcas aprende: confirma las nuevas y agrega más cuando la pose es confiable
+      if (pose != null && hayImagen && hayIntr) {
+        marcas.confirmar(pose)
+        val confiable = poseMarcas != null || ha.buenos >= 3 || (!hoja && ar != null)
+        if (confiable && cuadroN % 2 == 0L && marcas.usadas < 20)
+          marcas.agregar(pose, if (hoja) ha.W else Double.NaN, if (hoja) ha.H else Double.NaN, 6)
       }
 
       if (pose != null && hayProyeccion) {
@@ -375,6 +429,25 @@ class Render(private val act: MainActivity, private val est: Estado) :
     }
 
     avisar(camera, a, dibujar)
+  }
+
+  /** La última pose por marcas girada con el giroscopio (y su velocidad), si es reciente. */
+  private fun propagarMarcas(giro: DoubleArray?): DoubleArray? {
+    val u = ultM ?: return null
+    if (edadM > 15) return null
+    var r = Geo.rot(u)
+    if (giro != null && usarGiro) r = RastreoCercano.mul3(r, giro)
+    val t = doubleArrayOf(u[9], u[10], u[11])
+    val a = antM
+    if (a != null && edadM == 1) for (i in 0..2) t[i] += 0.7 * (u[9 + i] - a[9 + i])
+    return Geo.pose(r, t)
+  }
+
+  private fun olvidarMarcas() {
+    marcas.reiniciar()
+    ultM = null
+    antM = null
+    edadM = 99
   }
 
   private fun dibujarImagen(render: SampleRender, m: FloatArray, opacidad: Float) {
@@ -590,10 +663,16 @@ class Render(private val act: MainActivity, private val est: Estado) :
       est.anchoM = (0.92 * ajuste).toFloat()
     }
     cerca.reiniciar()
+    olvidarMarcas()
+    val (fx2, fy2, cx2, cy2) = intr.toList()
+    marcas.imagen(yBuf, imgW, imgH, imgStride, fx2, fy2, cx2, cy2)
+    marcas.agregar(Geo.inversa(tcp), ha.W, ha.H, 30)
     ancla = nueva
     est.colocada = true
     act.alColocar()
-    act.aviso("Hoja encontrada: mide ${(ha.W * 100).roundToInt()} × ${(ha.H * 100).roundToInt()} cm (se afina al moverte).")
+    act.aviso(
+      "Hoja de ${(ha.W * 100).roundToInt()} × ${(ha.H * 100).roundToInt()} cm. Tip: haz cruces (+) con lápiz repartidas en la hoja; así no se pierde al inclinar ni al acercarte."
+    )
     return true
   }
 
@@ -624,6 +703,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     hoja = false
     ha.reiniciar()
     cerca.reiniciar()
+    olvidarMarcas()
     ancla = nueva
     est.colocada = true
     act.alColocar()
@@ -672,6 +752,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val detalle =
       buildString {
         if (hoja) append(" · orillas ${ha.buenos}/4")
+        if (marcas.total() > 0) append(" · marcas ${marcas.usadas}/${marcas.confirmadas()} · ${msMarcas.roundToInt()} ms")
         if (cercaActivo && (cerca.modo == 2 || cerca.modo == 3))
           append(" · cerca ${cerca.parchesBuenos}/9 · ${msCerca.roundToInt()} ms")
       }

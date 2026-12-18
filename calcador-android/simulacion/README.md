@@ -20,3 +20,14 @@ Resultados v4.1 (cerca, < 13 cm; mediana / peor 5 %):
 | mano y lápiz tapando | 37.5 / 74.1 mm | 0.9 / 1.1 mm |
 | mano + 2x rápido | 34.3 / 71.7 mm | 0.5 / 0.7 mm |
 | mano + 3x rápido | 39.7 / 72.8 mm | se oculta 25 de 140 cuadros y se re-engancha |
+
+## v4.3: marcas en la hoja (`PruebaHoja3D`, args `semilla textura trazos sombra png altura marcas trayectoria`)
+
+Hoja sobre la tapa de una laptop (1.8 cm sobre la mesa, 2° de inclinación), papel casi sin textura,
+28 marcas (cruces y puntos de lápiz) y 2 pedazos de tape. Error del dibujo sobre el papel (mm, mediana/p95):
+
+| Caso | v4.2 (orillas) | v4.3 (orillas + marcas) |
+| --- | --- | --- |
+| Inclinando hasta 40°, de cerca y girando (trayectoria 1) | 0.2–9.1 / hasta 11.5 | 0.0–0.3 / 0.4 |
+| Muy de cerca (9 cm) | se oculta | 0.9 / 2.5 de cerca |
+| Sin marcas | igual que v4.2 | igual que v4.2 |

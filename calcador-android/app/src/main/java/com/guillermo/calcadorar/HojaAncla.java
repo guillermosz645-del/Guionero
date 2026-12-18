@@ -181,6 +181,17 @@ public final class HojaAncla {
   }
 
   /**
+   * Corrige dónde está la hoja en el mundo de ARCore con una pose medida por otra vía (las marcas):
+   * así ARCore sigue alineado si luego se pierden las marcas.
+   */
+  public void corregirMundo(double[] tpc, double[] pFis, double[] pAncla, double beta) {
+    if (pFis == null || pAncla == null) return;
+    double[] tws = Geo.componer(Geo.glAVision(pFis), Geo.inversa(tpc));
+    double[] c = Geo.componer(Geo.inversa(pAncla), tws);
+    corr = Geo.mezclar(corr, c, beta);
+  }
+
+  /**
    * Tras perder las orillas un rato: si la predicción dice que la hoja completa cabe en la vista,
    * la busca de nuevo desde cero (detección completa) y, si la encuentra con su tamaño y forma,
    * corrige de golpe. Es pesado: el que llama lo hace cada varios cuadros.
