@@ -39,7 +39,7 @@ class Grabador(private val ctx: Context) {
     const val MAX_BYTES = 24L * 1024 * 1024
     const val MAX_SEG = 45
     private const val CALIDAD = 88
-    const val CABECERA =
+    val CABECERA =
       "cuadro,img,ts,rastrea,razon,fx,fy,cx,cy,w,h," +
         (0 until 12).joinToString(",") { "pfis$it" } + "," +
         (0 until 12).joinToString(",") { "psen$it" } + "," +
