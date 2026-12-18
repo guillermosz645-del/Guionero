@@ -30,6 +30,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -119,6 +120,12 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var edadM = 99
   /** Última pose final, girada con el giroscopio mientras no haya medición (para reubicarse). */
   private var poseIner: DoubleArray? = null
+
+  // ---- para el grabador de diagnóstico ----
+  private var regSen: DoubleArray? = null
+  private var regAncla: DoubleArray? = null
+  private var regPose: DoubleArray? = null
+  private var regFuente = "-"
 
   // ---- la hoja (orillas) ----
   private val ha = HojaAncla()
@@ -249,6 +256,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
     if (est.recolocar) {
       est.recolocar = false
+      act.grabador.evento("recolocar,$cuadroN")
       ancla?.detach()
       ancla = null
       est.colocada = false
@@ -282,6 +290,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val pFis = pose12(camera.pose)
     if (rastrea) {
       val pSen = pose12(frame.androidSensorPose)
+      regSen = pSen
       rSensorCam = Geo.rot(Geo.componer(Geo.inversa(pSen), pFis))
     }
     val rDev = act.giro.rotacionEn(frame.timestamp)
@@ -293,7 +302,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
     verificarGiro(giro, if (rastrea) Geo.rot(pFis) else null)
 
     // imagen de CPU: hace falta para buscar la hoja, seguir sus orillas o el modo cerca
-    val necesito = buscar > 0 || (ancla != null && (hoja || est.modoCerca))
+    val grabando = act.grabador.activo
+    val necesito = buscar > 0 || (ancla != null && (hoja || est.modoCerca)) || grabando
     val hayImagen = necesito && leerImagen(frame, camera)
 
     if (buscar > 0) buscarHoja(frame, camera, session, rastrea, pFis, hayImagen)
@@ -301,6 +311,9 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val a = ancla
     var dibujar = false
     ha.buenos = 0
+    regAncla = null
+    regPose = null
+    regFuente = "-"
     if (a != null) {
       val pAncla = pose12(a.pose)
       val anclaOk = a.trackingState == TrackingState.TRACKING
@@ -402,6 +415,17 @@ class Render(private val act: MainActivity, private val est: Estado) :
       }
 
       if (pose != null) poseIner = pose.clone()
+      regAncla = pAncla
+      regPose = pose
+      regFuente =
+        when {
+          pose == null -> "-"
+          poseMarcas != null -> "marcas"
+          edadM <= 20 && ar != null -> "arcore_tras_marcas"
+          poseBordes != null -> "orillas"
+          est.modoCerca && cerca.confiable() -> "cerca"
+          else -> "arcore"
+        }
 
       // el mapa de marcas aprende: confirma las nuevas y agrega más cuando la pose es confiable
       if (pose != null && hayImagen && hayIntr) {
@@ -443,7 +467,48 @@ class Render(private val act: MainActivity, private val est: Estado) :
       dibujarImagen(render, mvp, est.opacidad)
     }
 
+    if (grabando) registrar(frame, camera, rastrea, pFis, rDev, a != null, hayImagen)
     avisar(camera, a, dibujar)
+  }
+
+  /** Una línea del grabador de diagnóstico con todo lo de este cuadro. */
+  private fun registrar(
+    frame: Frame,
+    camera: Camera,
+    rastrea: Boolean,
+    pFis: DoubleArray,
+    rDev: DoubleArray?,
+    hayAncla: Boolean,
+    hayImagen: Boolean
+  ) {
+    val b = StringBuilder(1400)
+    fun num(v: Double) = b.append(String.format(Locale.US, "%.7g", v)).append(',')
+    fun arr(v: DoubleArray?, n: Int) {
+      if (v == null) repeat(n) { b.append(',') } else for (i in 0 until n) num(v[i])
+    }
+    b.append(frame.timestamp).append(',').append(if (rastrea) 1 else 0).append(',')
+    b.append(camera.trackingFailureReason.ordinal).append(',')
+    if (hayIntr) for (i in 0..3) num(intr[i]) else repeat(4) { b.append(',') }
+    b.append(imgW).append(',').append(imgH).append(',')
+    arr(if (rastrea) pFis else null, 12)
+    arr(if (rastrea) regSen else null, 12)
+    arr(rDev, 9)
+    b.append(if (hayAncla) 1 else 0).append(',')
+    arr(regAncla, 12)
+    arr(if (hayAncla) ha.corr else null, 12)
+    b.append(if (hoja) 1 else 0).append(',')
+    num(ha.W)
+    num(ha.H)
+    arr(regPose, 12)
+    b.append(ha.buenos).append(',').append(marcas.usadas).append(',')
+    b.append(marcas.confirmadas()).append(',').append(marcas.total()).append(',').append(edadM).append(',')
+    num(msMarcas)
+    num(msCerca)
+    b.append(if (cerca.perdido) 1 else 0).append(',').append(if (usarGiro) 1 else 0).append(',')
+    b.append(if (est.modoCerca) 1 else 0).append(',').append(regFuente)
+    act.grabador.cuadro(
+      cuadroN, if (hayImagen) yBuf else null, imgW, imgH, imgStride, b.toString()
+    )
   }
 
   /** La última pose por marcas girada con el giroscopio (y su velocidad), si es reciente. */
@@ -604,6 +669,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       try {
         frame.transformCoordinates2d(Coordinates2d.VIEW, t, Coordinates2d.IMAGE_PIXELS, out)
         semilla = doubleArrayOf(out[0].toDouble(), out[1].toDouble())
+        act.grabador.evento("toque,$cuadroN,${t[0]},${t[1]},${out[0]},${out[1]}")
       } catch (e: Exception) {
         semilla = doubleArrayOf(imgW / 2.0, imgH / 2.0)
       }
@@ -652,6 +718,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
           -1.0
         }
     val tcp = ha.colocar(q, fx, fy, cx, cy, s[0], s[1], dist) ?: return false
+    act.grabador.evento(
+      "coloca_hoja,$cuadroN,$dist,${s[0]},${s[1]},${ha.W},${ha.H}," +
+        q.joinToString(",") { String.format(Locale.US, "%.3f", it) }
+    )
     val tws = Geo.componer(Geo.glAVision(pFis), tcp)
     val nueva =
       try {
@@ -710,6 +780,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       return
     }
     val nueva = hit.createAnchor()
+    act.grabador.evento("coloca_superficie,$cuadroN")
     val theta = anguloArriba(nueva, camera)
     synchronized(est.lock) {
       est.tx = 0f
@@ -769,6 +840,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
       buildString {
         if (hoja) append(" · orillas ${ha.buenos}/4")
         if (marcas.total() > 0) append(" · marcas ${marcas.usadas}/${marcas.confirmadas()} · ${msMarcas.roundToInt()} ms")
+        if (act.grabador.activo)
+          append(" · ● REC ${act.grabador.segundos()} s ${act.grabador.bytes / 1_000_000} MB")
         if (cercaActivo && (cerca.modo == 2 || cerca.modo == 3))
           append(" · cerca ${cerca.parchesBuenos}/9 · ${msCerca.roundToInt()} ms")
       }

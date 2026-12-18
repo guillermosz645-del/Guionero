@@ -41,3 +41,18 @@ Hoja sobre la tapa de una laptop (1.8 cm sobre la mesa, 2° de inclinación), pa
 | Corrección de golpe si ARCore quedó a más de 1 cm | necesario para el relocalizador | sí |
 | Exigir paralaje (1.2 cm) antes de confirmar marcas | empeora de cerca: 1.0 a 14.7 mm | no (en 0) |
 | Fusión suave ARCore + marcas | más temblor (0.0 a 0.2 mm por cuadro) | no |
+
+## v4.5: grabador de diagnóstico y reproductor
+
+En la app: botón **Grabar diagnóstico** (fila de abajo). Guarda hasta ~24 MB / 45 s en
+`Descargas/CalcadorAR/calcador_diag_*.zip`: imagen gris de 640x480 de cada cuadro (JPEG), poses de ARCore,
+giroscopio, lo que calculó la app y los eventos (toque, colocación). Al terminar abre "Compartir".
+
+Reproducir una grabación con el mismo código de rastreo:
+
+    javac -d bin ../app/src/main/java/com/guillermo/calcadorar/{RastreoHoja,RastreoCercano,Geo,EscalaHoja,HojaAncla,RastreoMarcas}.java PruebaHoja.java PruebaHoja3D.java Reproducir.java
+    java -cp bin Reproducir calcador_diag_XXXX.zip salida/ 15
+
+Saca métricas (de dónde salió la pose, marcas, residuos, tiempo, diferencia con el celular), `serie.csv`
+y PNGs con la hoja (azul) y las marcas (verde encontrada, rojo buscada sin encontrar).
+`GRABAR=sim.zip java -cp bin PruebaHoja3D ...` genera una grabación simulada con el mismo formato.

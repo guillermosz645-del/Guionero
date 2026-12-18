@@ -505,6 +505,28 @@ public final class RastreoMarcas {
     }
   }
 
+  /**
+   * Diagnóstico: por marca, (u, v) proyectada con la pose dada, estado (2 encontrada, 1 buscada y no
+   * encontrada, 0 no buscada) y si está confirmada (1/0). Cuatro números por marca.
+   */
+  public double[] depuracion(double[] Tpc) {
+    double[] Tcp = Geo.inversa(Tpc);
+    double[] r = new double[4 * mapa.size()];
+    double[] p = new double[2];
+    int i = 0;
+    for (Marca m : mapa) {
+      if (!proyectar(Tcp, m.x, m.z, p)) {
+        p[0] = -1;
+        p[1] = -1;
+      }
+      r[i++] = m.medida ? m.mu : p[0];
+      r[i++] = m.medida ? m.mv : p[1];
+      r[i++] = m.medida ? 2 : m.intentada ? 1 : 0;
+      r[i++] = m.fija ? 1 : 0;
+    }
+    return r;
+  }
+
   // =====================================================================================
   // Mantenimiento del mapa
   // =====================================================================================

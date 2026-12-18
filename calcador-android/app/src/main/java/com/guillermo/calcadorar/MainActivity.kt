@@ -2,6 +2,8 @@ package com.guillermo.calcadorar
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -69,6 +71,9 @@ class MainActivity : AppCompatActivity() {
   private lateinit var btnFlash: Button
   private lateinit var btnCerca: Button
   private lateinit var btnRecolocar: Button
+  private lateinit var btnGrabar: Button
+  /** Grabador de diagnóstico (lo usa el render en cada cuadro). */
+  val grabador by lazy { Grabador(applicationContext) }
   private lateinit var btnModoAR: Button
   private lateinit var btnModoFija: Button
   private lateinit var btnModoPantalla: Button
@@ -122,6 +127,7 @@ class MainActivity : AppCompatActivity() {
           surface.onResume()
         }
         override fun onPause(owner: androidx.lifecycle.LifecycleOwner) {
+          if (grabador.activo) terminarGrabacion(false)
           surface.onPause()
           giro.detener()
         }
@@ -187,6 +193,9 @@ class MainActivity : AppCompatActivity() {
     btnFlash = findViewById(R.id.torch)
     btnCerca = findViewById(R.id.cerca)
     btnRecolocar = findViewById(R.id.replace)
+    btnGrabar = findViewById(R.id.grabar)
+    btnGrabar.setOnClickListener { if (grabador.activo) terminarGrabacion(true) else empezarGrabacion() }
+    grabador.alTope = { runOnUiThread { if (grabador.activo) terminarGrabacion(true) } }
     btnModoAR = findViewById(R.id.modoAR)
     btnModoFija = findViewById(R.id.modoFija)
     btnModoPantalla = findViewById(R.id.modoPantalla)
@@ -362,6 +371,62 @@ class MainActivity : AppCompatActivity() {
     btnCerca.visibility = enAR
     btnSuperficie.visibility = enAR
     btnRecolocar.visibility = enAR
+  }
+
+  // ---------------- Grabador de diagnóstico ----------------
+
+  private fun empezarGrabacion() {
+    if (est.modo != Estado.AR) cambiarModo(Estado.AR)
+    if (!grabador.iniciar(infoDispositivo())) {
+      aviso("No se pudo empezar a grabar.")
+      return
+    }
+    btnGrabar.isSelected = true
+    btnGrabar.text = "■ Terminar"
+    aviso("Grabando. Úsala normal 15–30 s: coloca, acércate, inclina, dibuja. Luego toca Terminar.")
+  }
+
+  private fun terminarGrabacion(compartir: Boolean) {
+    btnGrabar.isSelected = false
+    btnGrabar.text = "Grabar diagnóstico"
+    val n = grabador.cuadros
+    val saltados = grabador.saltados
+    grabador.detener { uri, donde ->
+      aviso("Diagnóstico guardado ($n cuadros${if (saltados > 0) ", $saltados sin imagen" else ""}): $donde")
+      if (compartir && uri != null) {
+        try {
+          val i =
+            Intent(Intent.ACTION_SEND)
+              .setType("application/zip")
+              .putExtra(Intent.EXTRA_STREAM, uri)
+              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          startActivity(Intent.createChooser(i, "Enviar diagnóstico"))
+        } catch (e: Exception) {}
+      }
+    }
+  }
+
+  private fun infoDispositivo(): String {
+    val b = StringBuilder()
+    b.append("app=").append(
+      try {
+        packageManager.getPackageInfo(packageName, 0).versionName
+      } catch (e: Exception) {
+        "?"
+      }
+    ).append('\n')
+    b.append("equipo=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
+    b.append("android=").append(Build.VERSION.SDK_INT).append('\n')
+    try {
+      sesion.session?.cameraConfig?.let { c ->
+        b.append("camara=").append(c.cameraId).append('\n')
+        b.append("imagen_cpu=").append(c.imageSize).append('\n')
+        b.append("textura=").append(c.textureSize).append('\n')
+        b.append("fps=").append(c.fpsRange).append('\n')
+      }
+    } catch (e: Exception) {}
+    b.append("modo_cerca=").append(est.modoCerca).append('\n')
+    return b.toString()
   }
 
   // ---------------- Modos ----------------

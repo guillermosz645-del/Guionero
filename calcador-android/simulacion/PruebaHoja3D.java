@@ -96,6 +96,11 @@ public class PruebaHoja3D {
     double[][] jits = new double[3][NF];
     byte[] img = new byte[W * H];
     double[] giroPrev = null;
+    // GRABAR=archivo.zip: además escribe una grabación con el formato de la app (para probar Reproducir)
+    String grabar = System.getenv("GRABAR");
+    java.util.zip.ZipOutputStream zg = grabar == null ? null : new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(grabar));
+    StringBuilder csvg = new StringBuilder();
+    if (zg != null) { zg.putNextEntry(new java.util.zip.ZipEntry("info.txt")); zg.write("equipo=simulador\n".getBytes()); zg.closeEntry(); }
     for (int f = 0; f < NF; f++) {
       render(Twc[f], img, r);
       if (f >= tapaDesde && f <= tapaHasta) for (int i = 0; i < img.length; i++) img[i] = (byte) (35 + r.nextInt(6));
@@ -108,15 +113,63 @@ public class PruebaHoja3D {
         rot = RastreoCercano_mul(rot, RastreoCercano_exp(n));
       }
       double[] pFis = visAGl(arc[f]);
+      if (zg != null) {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        java.awt.image.BufferedImage bi = new java.awt.image.BufferedImage(W, H, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        bi.getRaster().setDataElements(0, 0, W, H, img);
+        javax.imageio.ImageWriter iw = javax.imageio.ImageIO.getImageWritersByFormatName("jpeg").next();
+        javax.imageio.ImageWriteParam pr = iw.getDefaultWriteParam();
+        pr.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+        pr.setCompressionQuality(0.88f);
+        iw.setOutput(javax.imageio.ImageIO.createImageOutputStream(bo));
+        iw.write(null, new javax.imageio.IIOImage(bi, null, null), pr);
+        iw.dispose();
+        zg.putNextEntry(new java.util.zip.ZipEntry(String.format("f%06d.jpg", f)));
+        zg.write(bo.toByteArray());
+        zg.closeEntry();
+        double[] rd = Geo.rot(visAGl(Twc[f]));
+        double[] nz = {Math.toRadians(r.nextGaussian() * 0.05), Math.toRadians(r.nextGaussian() * 0.05), Math.toRadians(r.nextGaussian() * 0.05)};
+        rd = RastreoCercano_mul(rd, RastreoCercano_exp(nz));
+        StringBuilder l = new StringBuilder();
+        l.append(f).append(",1,").append(f * 33333333L).append(",1,0,").append(FX).append(',').append(FY).append(',').append(CX).append(',').append(CY).append(',').append(W).append(',').append(H).append(',');
+        for (int kk = 0; kk < 12; kk++) l.append(pFis[kk]).append(',');
+        for (int kk = 0; kk < 12; kk++) l.append(pFis[kk]).append(',');
+        for (int kk = 0; kk < 9; kk++) l.append(rd[kk]).append(',');
+        l.append(f > fCol ? 1 : 0).append(',');
+        for (int kk = 0; kk < 24; kk++) l.append(',');
+        l.append("1,0.28,0.21,");
+        for (int kk = 0; kk < 12; kk++) l.append(',');
+        l.append("0,0,0,0,99,0,0,0,1,1,-");
+        csvg.append(l).append('\n');
+      }
       for (int m = 0; m < 3; m++) {
         Metodo me = ms[m];
         if (f == fCol) me.colocar(img, Twc[f], pFis, P);
+        if (f == fCol && m == 1 && zg != null) {
+          StringBuilder ev = new StringBuilder("#coloca_hoja," + f + "," + me.distCol + "," + CX + "," + CY + ",0,0");
+          for (double v : me.qCol) ev.append(',').append(v);
+          csvg.append(ev).append('\n');
+        }
         else if (f > fCol) me.cuadro(img, pFis, rot, f);
         if (f > fCol) { errs[m][f] = me.error(Twc[f], P); jits[m][f] = me.jit; }
       }
       if (System.getenv("SERIE") != null && f > fCol && f % 10 == 0)
         System.out.printf("f%3d alt %4.1f cm | v41 %5.1f | v42 %5.1f orillas %d cerca modo %d alfa %.2f | sinCerca %5.1f%n", f, altura(Twc[f]) * 100,
             errs[0][f], errs[1][f], nuevo.ha.buenos, nuevo.cerca.modo, nuevo.cerca.alfaUsado, errs[2][f]);
+    }
+    if (zg != null) {
+      String cab = "cuadro,img,ts,rastrea,razon,fx,fy,cx,cy,w,h,";
+      for (String pre : new String[] {"pfis", "psen"}) for (int kk = 0; kk < 12; kk++) cab += pre + kk + ",";
+      for (int kk = 0; kk < 9; kk++) cab += "rdev" + kk + ",";
+      cab += "ancla,";
+      for (String pre : new String[] {"pancla", "corr"}) for (int kk = 0; kk < 12; kk++) cab += pre + kk + ",";
+      cab += "hoja,W,H,";
+      for (int kk = 0; kk < 12; kk++) cab += "pose" + kk + ",";
+      cab += "orillas,marcas_usadas,marcas_conf,marcas_total,edad_marcas,ms_marcas,ms_cerca,cerca_perdido,usar_giro,modo_cerca,fuente\n";
+      zg.putNextEntry(new java.util.zip.ZipEntry("datos.csv"));
+      zg.write((cab + csvg).getBytes());
+      zg.closeEntry();
+      zg.close();
     }
     String[] nom = {"marcas (v4.3)", "marcas+reubicar (v4.4)", "solo orillas (v4.2)"};
     System.out.printf("textura=%.1f trazos=%b sombra=%b  hoja medida: %.1f x %.1f cm (real papel 28 x 20, tapa 31 x 21.5)%n",
@@ -159,6 +212,7 @@ public class PruebaHoja3D {
     int edadM = 99;
     double msMax = 0, msSuma = 0; int msN = 0;
     double[] A; // ancla en el mundo de ARCore
+    double[] qCol; double distCol;
     double[][] X; // puntos del dibujo en el marco del ancla
     double[] pose; // cámara en el marco del ancla (visión)
     int ocultos = 0;
@@ -176,6 +230,7 @@ public class PruebaHoja3D {
         ha.rast.imagen(img, W, H, W);
         RastreoHoja.Res d = ha.rast.detectar(CX, CY);
         if (d == null) throw new RuntimeException("no detectó la hoja al colocar");
+        qCol = d.q.clone(); distCol = tMesa;
         double[] tcp = ha.colocar(d.q, FX, FY, CX, CY, CX, CY, tMesa);
         if (tcp == null) throw new RuntimeException("sin pose al colocar");
         A = Geo.componer(Geo.glAVision(pFis), tcp);
