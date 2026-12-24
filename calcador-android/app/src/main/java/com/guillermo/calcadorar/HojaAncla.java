@@ -40,6 +40,7 @@ public final class HojaAncla {
     corr = identidad();
     escala.reiniciar();
     ultEscala = null;
+    revisiones = 0;
     buenos = 0;
     ultimoQuad = null;
     sinOrillas = 0;
@@ -175,7 +176,7 @@ public final class HojaAncla {
       // tamaño real: posición de la cámara en "anchos de hoja" contra metros de ARCore
       if (r.buenos >= 3) {
         double[] cam1 = {tpc[9] / W, tpc[10] / W, tpc[11] / W};
-        escala.agregar(new double[] {pFis[9], pFis[10], pFis[11]}, cam1, Geo.rot(tws));
+        if (arcoreEstable) escala.agregar(new double[] {pFis[9], pFis[10], pFis[11]}, cam1, Geo.rot(tws));
       }
     }
     return tpc;
@@ -186,6 +187,20 @@ public final class HojaAncla {
    * así ARCore sigue alineado si luego se pierden las marcas.
    */
   private double[] ultEscala;
+  private int cuadrosEstable;
+  private int revisiones;
+  /** ARCore lleva al menos 1 s rastreando seguido (recién recuperado sus metros no son confiables). */
+  public boolean arcoreEstable;
+
+  /** Llamar cada cuadro de cámara con si ARCore está rastreando. */
+  public void estadoArcore(boolean rastrea) {
+    if (!rastrea) {
+      if (cuadrosEstable > 0) escala.cortar();
+      cuadrosEstable = 0;
+      ultEscala = null;
+    } else cuadrosEstable++;
+    arcoreEstable = cuadrosEstable >= 30;
+  }
 
   /**
    * Tamaño real con las marcas: cuánto se movió la cámara según el mapa de marcas contra los metros
@@ -193,7 +208,7 @@ public final class HojaAncla {
    * colocación (en la prueba real: 27% grande) y al taparse las marcas ARCore movía el dibujo de más.
    */
   public void escalaConMarcas(double[] tpc, double[] pFis) {
-    if (pFis == null || !Double.isFinite(W)) return;
+    if (pFis == null || !Double.isFinite(W) || !arcoreEstable) return;
     double[] cm = {pFis[9], pFis[10], pFis[11]};
     if (ultEscala != null && RastreoCercano.len(RastreoCercano.sub(cm, ultEscala)) < 0.015) return;
     ultEscala = cm;
@@ -265,10 +280,13 @@ public final class HojaAncla {
   public double revisarEscala(double[] pAncla, double[] pFis) {
     double wEst = escala.ancho();
     if (!Double.isFinite(wEst)) return 1;
-    double f = Math.max(0.8, Math.min(1.25, wEst / W));
+    // las primeras correcciones pueden ser grandes (la colocación puede errar 30%); después, suaves
+    double lim = revisiones < 3 ? 0.2 : 0.06;
+    double f = Math.max(1 - lim, Math.min(1 + lim, wEst / W));
     if (Math.abs(f - 1) < 0.02) return 1;
     W *= f;
     H *= f;
+    revisiones++;
     double[] pHoja = Geo.componer(pAncla, corr);
     double[] o = new double[3];
     for (int i = 0; i < 3; i++) o[i] = f * pHoja[9 + i] + (1 - f) * pFis[9 + i];

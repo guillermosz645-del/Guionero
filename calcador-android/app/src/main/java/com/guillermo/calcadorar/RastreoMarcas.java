@@ -294,6 +294,17 @@ public final class RastreoMarcas {
         }
       }
     }
+    if (res == null) {
+      // si el cuadro falló, la culpa es de la predicción, no de las marcas: no cuentan como intentos
+      // (antes, perdido un rato, se iban borrando las marcas buenas: en una prueba el mapa quedó en 5)
+      for (int i = 0; i < cand.size(); i++) {
+        Marca m = cand.get(i);
+        if (m.intentada) {
+          m.intentos--;
+          m.intentada = false;
+        }
+      }
+    }
     ms = (System.nanoTime() - t0) / 1e6;
     return res;
   }
@@ -571,6 +582,14 @@ public final class RastreoMarcas {
    * donde la pose dice suman, las que no, restan. Las que fallan mucho se borran.
    */
   public void confirmar(double[] Tpc) {
+    confirmar(Tpc, true);
+  }
+
+  /**
+   * @param penalizar false si la pose de este cuadro no está comprobada (ni marcas ni orillas): solo
+   *     suman las que coinciden; las que no, no se castigan (la culpa puede ser de la pose)
+   */
+  public void confirmar(double[] Tpc, boolean penalizar) {
     double[] Tcp = Geo.inversa(Tpc);
     double camx = Tpc[9];
     double camy = Tpc[10];
@@ -585,12 +604,13 @@ public final class RastreoMarcas {
           m.fallas = 0;
           double base = Math.sqrt((camx - m.c0x) * (camx - m.c0x) + (camy - m.c0y) * (camy - m.c0y) + (camz - m.c0z) * (camz - m.c0z));
           if (!m.fija && m.vistas >= CONFIRMAR && base >= BASE_CONFIRMAR) m.fija = true;
-        } else {
+        } else if (penalizar) {
           m.fallas += m.fija ? 1 : 2;
         }
-      } else if (m.intentada && !m.medida) {
+      } else if (penalizar && m.intentada && !m.medida) {
         m.fallas++;
       }
+      if (!penalizar) continue;
       boolean borrar = m.fija ? m.fallas > 45 : (m.fallas > 4 || (m.intentos > 20 && m.vistas < 0.3 * m.intentos));
       if (m.fija && m.intentos > 40 && m.vistas < 0.25 * m.intentos) borrar = true;
       if (!m.fija && m.intentos > 90) borrar = true; // nunca hubo paralaje suficiente: se vuelve a intentar luego
@@ -744,7 +764,9 @@ public final class RastreoMarcas {
     double bin = 0.004;
     int nb = (int) Math.ceil(2 * maxCorrimiento / bin) + 1;
     double[] R = Geo.rot(pred);
-    for (double fh : new double[] {1.0, 0.85, 1.18}) {
+    // alturas en pasos de ~15%: si la altura está mal por más de eso, las esquinas proyectadas quedan a
+    // otra escala que el mapa y los votos ya no se juntan (en la grabación real se bajó 4 cm de 12 tapado)
+    for (double fh : new double[] {1.0, 0.85, 1.18, 0.72, 1.39, 0.61, 1.64}) {
       double[] cam = {pred[9], pred[10] * fh, pred[11]};
       if (cam[1] <= 0.02) continue;
       // esquinas proyectadas al papel con el giro conocido y la posición predicha

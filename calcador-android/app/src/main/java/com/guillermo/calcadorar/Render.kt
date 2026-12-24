@@ -58,6 +58,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
     private const val Z_FAR = 30f
     /** Más lejos que esto (m) el modo cerca no hace falta: se ahorra batería. */
     private const val LEJOS = 0.40
+    /** Si ARCore se separa de las marcas más que esto por cuadro (promedio), no se le cree (m). */
+    private const val DUDA_AR = 0.003
+    /** Cuadros que se sostiene el dibujo con el giroscopio si se tapan las marcas y ARCore no es confiable. */
+    private const val SOSTENER = 60
     /** Cuadros que se intenta encontrar la hoja después de tocarla. */
     private const val CUADROS_BUSCAR = 16
   }
@@ -118,6 +122,11 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var ultM: DoubleArray? = null
   private var antM: DoubleArray? = null
   private var edadM = 99
+  /** Qué tanto se separa ARCore de las marcas (promedio por cuadro, m). En la grabación real, cerca
+   * del papel blanco, ARCore "rastreaba" pero se fue 24 cm mientras el celular estaba quieto. */
+  private var errAr = 0.0
+  /** Giro acumulado desde la última pose por marcas (antes solo se usaba el del último cuadro). */
+  private var giroDesdeM: DoubleArray? = null
   /** Última pose final, girada con el giroscopio mientras no haya medición (para reubicarse). */
   private var poseIner: DoubleArray? = null
 
@@ -283,6 +292,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
     val camera = frame.camera
     val rastrea = camera.trackingState == TrackingState.TRACKING
+    ha.estadoArcore(rastrea)
 
     if (est.recolocar) {
       est.recolocar = false
@@ -330,6 +340,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
     if (rDev != null && ant != null && rsc != null) giro = Geo.giroCamara(ant, rDev, rsc)
     rDevAnt = rDev
     verificarGiro(giro, if (rastrea) Geo.rot(pFis) else null)
+    if (giro != null && usarGiro) giroDesdeM = giroDesdeM?.let { RastreoCercano.mul3(it, giro) } ?: giro
+    val arDudoso = !ha.arcoreEstable || errAr > DUDA_AR
 
     // imagen de CPU: hace falta para buscar la hoja, seguir sus orillas o el modo cerca
     val grabando = act.grabador.activo
@@ -366,7 +378,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
         if (rastrea && anclaOk) Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis)) else null
 
       // la última pose buena por marcas, girada con el giroscopio (por si ARCore no ayuda)
-      val propagada = propagarMarcas(giro)
+      val propagada = propagarMarcas(arDudoso)
       poseIner?.let { pi ->
         if (giro != null && usarGiro)
           poseIner = Geo.pose(RastreoCercano.mul3(Geo.rot(pi), giro), doubleArrayOf(pi[9], pi[10], pi[11]))
@@ -397,13 +409,18 @@ class Render(private val act: MainActivity, private val est: Estado) :
         val t0 = System.nanoTime()
         marcas.imagen(yBuf, imgW, imgH, imgStride, fx, fy, cx, cy)
         val radio = min(40.0, 16.0 + 6.0 * min(edadM, 4))
-        val predM = poseBordes ?: ar ?: propagada
+        // si ARCore no es confiable, se predice con el giroscopio desde la última pose por marcas
+        val predM = poseBordes ?: if (arDudoso) (propagada ?: ar) else (ar ?: propagada)
         if (predM != null && marcas.total() > 0) poseMarcas = marcas.seguir(predM, radio)
         if (poseMarcas == null && propagada != null && marcas.total() > 0)
           poseMarcas = marcas.seguir(propagada, radio * 1.5)
         if (poseMarcas == null && edadM >= 3 && nCam % 3 == 0L) {
           // perdida de verdad (se tapó todo o ARCore brincó): relocalizar con el mapa de marcas
-          val base = ar ?: propagada ?: poseIner
+          val u = ultM
+          val base =
+            if (arDudoso && u != null && (propagada != null || ar == null || nCam % 6 == 0L))
+              propagada ?: Geo.pose(Geo.rot(poseIner ?: u), doubleArrayOf(u[9], u[10], u[11]))
+            else ar ?: propagada ?: poseIner
           if (base != null) poseMarcas = marcas.reubicar(base, 0.12)
         }
         if (poseMarcas == null) edadM++
@@ -411,12 +428,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
           antM = if (edadM == 1) ultM else null
           ultM = poseMarcas
           edadM = 1
+          giroDesdeM = null
           if (rastrea && anclaOk) {
             // si ARCore quedó lejos (brincó o se perdió) se corrige de golpe; si no, a medias
             val lejos = ar != null && Geo.distancia(ar, poseMarcas) > 0.01
+            if (ar != null && marcas.usadas >= 12) errAr = 0.85 * errAr + 0.15 * min(0.05, Geo.distancia(ar, poseMarcas))
             ha.corregirMundo(poseMarcas, pFis, pAncla, if (lejos) 1.0 else 0.5)
             // tamaño real de la hoja con las marcas contra los metros de ARCore
-            if (hoja && !lejos && marcas.usadas >= 12) ha.escalaConMarcas(poseMarcas, pFis)
+            if (hoja && !lejos && !arDudoso && marcas.usadas >= 12) ha.escalaConMarcas(poseMarcas, pFis)
             pHoja = Geo.componer(pAncla, ha.corr)
             ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis))
           }
@@ -433,6 +452,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
       var pose: DoubleArray? = null
       if (poseMarcas != null) {
         pose = poseMarcas
+      } else if (arDudoso && propagada != null) {
+        pose = propagada // se taparon las marcas y ARCore no es confiable: se sostiene con el giroscopio
       } else if (edadM <= 20 && ar != null) {
         pose = ar // las marcas se taparon hace un momento: ARCore (recién corregido) sostiene
       } else if (est.modoCerca && cerca.confiable()) {
@@ -453,6 +474,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
         when {
           pose == null -> "-"
           poseMarcas != null -> "marcas"
+          arDudoso && propagada != null -> "giro_tras_marcas"
           edadM <= 20 && ar != null -> "arcore_tras_marcas"
           poseBordes != null -> "orillas"
           est.modoCerca && cerca.confiable() -> "cerca"
@@ -461,8 +483,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
       // el mapa de marcas aprende: confirma las nuevas y agrega más cuando la pose es confiable
       if (pose != null && hayImagen && hayIntr) {
-        marcas.confirmar(pose)
-        val confiable = poseMarcas != null || ha.buenos >= 3 || (!hoja && ar != null)
+        // solo con una pose comprobada este cuadro (marcas u orillas): con una pose dudosa las marcas
+        // "fallarían" por culpa de la pose y se borrarían las buenas
+        val confiable = poseMarcas != null || ha.buenos >= 3 || (!hoja && ar != null && !arDudoso)
+        if (confiable || !arDudoso) marcas.confirmar(pose, confiable)
         if (confiable && nCam % 2 == 0L && marcas.usadas < 20)
           marcas.agregar(pose, if (hoja) ha.W else Double.NaN, if (hoja) ha.H else Double.NaN, 6)
       }
@@ -545,11 +569,12 @@ class Render(private val act: MainActivity, private val est: Estado) :
   }
 
   /** La última pose por marcas girada con el giroscopio (y su velocidad), si es reciente. */
-  private fun propagarMarcas(giro: DoubleArray?): DoubleArray? {
+  private fun propagarMarcas(dudoso: Boolean): DoubleArray? {
     val u = ultM ?: return null
-    if (edadM > 15) return null
+    if (edadM > (if (dudoso) SOSTENER else 15)) return null
     var r = Geo.rot(u)
-    if (giro != null && usarGiro) r = RastreoCercano.mul3(r, giro)
+    val g = giroDesdeM
+    if (g != null && usarGiro) r = RastreoCercano.mul3(r, g)
     val t = doubleArrayOf(u[9], u[10], u[11])
     val a = antM
     if (a != null && edadM == 1) for (i in 0..2) t[i] += 0.7 * (u[9 + i] - a[9 + i])
@@ -558,6 +583,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
   private fun olvidarMarcas() {
     marcas.reiniciar()
+    giroDesdeM = null
+    errAr = 0.0
     ultM = null
     antM = null
     edadM = 99

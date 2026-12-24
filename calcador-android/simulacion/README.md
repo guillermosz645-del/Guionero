@@ -67,3 +67,18 @@ y PNGs con la hoja (azul) y las marcas (verde encontrada, rojo buscada sin encon
 | Tamaño de hoja 27% grande (30.3 x 41.8 cm) porque nunca se vieron las orillas | tamaño real con las marcas contra los metros de ARCore | 24.2 x 33.4 cm; escala marcas/ARCore de 1.28 a 0.98–1.00 |
 | Marcas buscadas en orden del mapa (amontonadas) | se reparten por una rejilla 4x3 de la imagen | neutro aquí y en el simulador |
 | Temblor del punto que se mira (lejos, 12–28 cm) | (por lo anterior) | p90 1.85 a 1.44 mm; de cerca 0.04 mm |
+
+## v4.7: segunda grabación real (60 s, con colocación)
+
+ARCore dejó de rastrear 10 s (poca textura: papel blanco de cerca) y las marcas sostuvieron el dibujo
+todo ese tiempo. Al volver, ARCore decía "rastreando" pero se fue 24 cm con el celular quieto.
+Prueba nueva: `-Dtapar=true` tapa las marcas 15 cuadros de cada 100 (`-Dsinduda=true` = lógica anterior).
+
+| Hallazgo | Cambio | Resultado |
+| --- | --- | --- |
+| Tamaño de hoja inestable (24 → 16 cm): la mediana solo recordaba 3–4 muestras y mezclaba antes/después de perder ARCore | 3000 razones, se corta al perder ARCore, 1 s de espera al volver, cambios suaves tras las primeras | estable: 24.6–24.9 cm en las dos grabaciones |
+| Al taparse las marcas se seguía a ARCore aunque estuviera desviado | se mide cuánto se separa ARCore de las marcas; si no es confiable se sostiene con el giroscopio (hasta 2 s) y se predice desde ahí | tapando 15 de cada 100 cuadros: antes se perdía para siempre (120 mm), ahora 0.4 mm mediana y siempre vuelve |
+| El giro para predecir era solo el del último cuadro | giro acumulado desde la última pose por marcas | |
+| Relocalizador solo probaba alturas ±15% (se bajó 4 cm de 12 tapado) | alturas de 0.6x a 1.6x | |
+| Perdido un rato, las marcas buenas se borraban por "fallar" (mapa quedó en 5) | sin pose comprobada no se castiga a las marcas | mapa intacto |
+| Simulador | — | sin cambios en inclinación y en tapado + brinco de ARCore |

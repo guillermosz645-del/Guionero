@@ -32,6 +32,12 @@ import javax.imageio.ImageIO;
  */
 public class Reproducir {
   static boolean COBERTURA = Boolean.getBoolean("cobertura");
+  static boolean DEP = Boolean.getBoolean("dep");
+  /** Prueba: tapa las marcas 15 cuadros de cada 100 para ver qué sostiene el dibujo. */
+  static boolean TAPAR = Boolean.getBoolean("tapar");
+  static boolean SIN_DUDA = Boolean.getBoolean("sinduda");
+  static final double DUDA_AR = 0.003;
+  static final int SOSTENER = 60;
   public static void main(String[] a) throws Exception {
     File zipF = new File(a[0]);
     File out = new File(a[1]);
@@ -66,6 +72,8 @@ public class Reproducir {
     int nRms = 0;
     List<Double> difT = new ArrayList<>(), difR = new ArrayList<>();
     StringBuilder serie = new StringBuilder("cuadro,fuente,orillas,marcas_usadas,marcas_conf,rms,ms,dif_mm,dif_grados,p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11\n");
+    boolean hayColoca = false;
+    for (String[] v : eventos.values()) if (v[0].startsWith("coloca")) hayColoca = true;
     long tsAnt = Long.MIN_VALUE;
     boolean iniciado = false;
     for (String[] f : filas) {
@@ -96,7 +104,7 @@ public class Reproducir {
         // giro acumulado desde el último cuadro procesado
         continue;
       }
-      if (!iniciado && y != null && e.ancla == null && f[col.get("ancla")].equals("1") && arr(f, col, "pose0", 12) != null) {
+      if (!iniciado && !hayColoca && y != null && e.ancla == null && f[col.get("ancla")].equals("1") && arr(f, col, "pose0", 12) != null) {
         // la grabación empezó con la hoja ya colocada: se arranca del estado que tenía la app
         e.iniciarDesde(f, col, y, w, h);
         iniciado = true;
@@ -135,7 +143,7 @@ public class Reproducir {
     System.out.printf("con imagen %d/%d | con pose %d (oculto %d) | fuente: marcas %d, orillas %d, cerca %d, arcore %d%n", conImg, N, conPose, oculto, nMarcas, nOrillas, nCerca, nArcore);
     if (nRms > 0) System.out.printf("marcas: usadas en promedio %.1f, residuo medio %.2f px, mapa final %d (confirmadas %d), reubicaciones %d%n", sumUsadas / nRms, sumRms / nRms, e.marcas.total(), e.marcas.confirmadas(), e.marcas.reubicaciones);
     System.out.printf("tiempo de rastreo (escritorio): %.1f ms por cuadro%n", sumMs / Math.max(1, N));
-    System.out.printf("hoja al final: %.1f x %.1f cm%n", e.ha.W * 100, e.ha.H * 100);
+    System.out.printf("hoja al final: %.1f x %.1f cm | ARCore dudoso %d cuadros%n", e.ha.W * 100, e.ha.H * 100, e.cuadrosDudoso);
     if (!difT.isEmpty()) System.out.printf("diferencia con lo que calculó el celular: mediana %.2f mm / %.3f°, p95 %.2f mm%n", med(difT, 0.5), med(difR, 0.5), med(difT, 0.95));
   }
 
@@ -145,17 +153,20 @@ public class Reproducir {
     final RastreoMarcas marcas = new RastreoMarcas();
     final RastreoCercano cerca = new RastreoCercano();
     boolean hoja = false;
-    double[] ancla, ultM, antM, poseIner, pose, rDevAnt;
+    double[] ancla, ultM, antM, poseIner, pose, rDevAnt, rSc, giroDesdeM;
     int edadM = 99;
     String fuente = "-";
     double ms, fx, fy, cx, cy;
 
     long nc = 0; // cuadros de cámara procesados (la app ya no cuenta los repetidos de pantalla)
+    double errAr = 0; // qué tanto se ha separado ARCore de las marcas (promedio, m por cuadro)
+    int cuadrosDudoso = 0;
 
     void cuadro(long n, String[] f, Map<String, Integer> col, byte[] y, int w, int h, Map<Long, String[]> ev) {
       nc++;
       long t0 = System.nanoTime();
       boolean rastrea = f[col.get("rastrea")].equals("1");
+      ha.estadoArcore(rastrea);
       double fx = num(f, col, "fx"), fy = num(f, col, "fy"), cx = num(f, col, "cx"), cy = num(f, col, "cy");
       this.fx = fx; this.fy = fy; this.cx = cx; this.cy = cy;
       double[] pFis = arr(f, col, "pfis0", 12);
@@ -164,9 +175,10 @@ public class Reproducir {
       boolean modoCerca = f[col.get("modo_cerca")].equals("1");
       if (pFis == null) rastrea = false;
       double[] giro = null;
-      if (rDev != null && rDevAnt != null && pSen != null && pFis != null)
-        giro = Geo.giroCamara(rDevAnt, rDev, Geo.rot(Geo.componer(Geo.inversa(pSen), pFis)));
+      if (pSen != null && pFis != null) rSc = Geo.rot(Geo.componer(Geo.inversa(pSen), pFis));
+      if (rDev != null && rDevAnt != null && rSc != null) giro = Geo.giroCamara(rDevAnt, rDev, rSc);
       rDevAnt = rDev;
+      if (giro != null) giroDesdeM = giroDesdeM != null && !SIN_DUDA ? mul(giroDesdeM, giro) : giro;
       fuente = "-";
       pose = null;
       String[] rec = ev.get(n * 10 + 1);
@@ -184,6 +196,7 @@ public class Reproducir {
       if (hoja && rastrea && nc % 30 == 0) {
         double fe = ha.revisarEscala(pAncla, pFis);
         if (fe != 1) {
+          if (DEP) System.out.printf("  escala x%.3f en cuadro %d -> hoja %.1f cm%n", fe, n, ha.W * 100);
           marcas.escalar(fe);
           if (ultM != null) for (int i = 9; i < 12; i++) ultM[i] *= fe;
           antM = null;
@@ -191,10 +204,13 @@ public class Reproducir {
       }
       double[] pHoja = Geo.componer(pAncla, ha.corr);
       double[] ar = rastrea ? Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis)) : null;
+      boolean dudoso = !SIN_DUDA && (!ha.arcoreEstable || errAr > DUDA_AR);
+      if (dudoso && hoja) cuadrosDudoso++;
+      boolean tapado = TAPAR && nc % 100 >= 50 && nc % 100 < 65;
       double[] propagada = null;
-      if (ultM != null && edadM <= 15) {
+      if (ultM != null && (edadM <= 15 || (dudoso && edadM <= SOSTENER))) {
         double[] R = Geo.rot(ultM);
-        if (giro != null) R = mul(R, giro);
+        if (giroDesdeM != null) R = mul(R, giroDesdeM);
         double[] t = {ultM[9], ultM[10], ultM[11]};
         if (antM != null && edadM == 1) for (int i = 0; i < 3; i++) t[i] += 0.7 * (ultM[9 + i] - antM[9 + i]);
         propagada = Geo.pose(R, t);
@@ -212,14 +228,17 @@ public class Reproducir {
         }
       }
       double[] pm = null;
-      if (y != null) {
+      if (y != null && !tapado) {
         marcas.imagen(y, w, h, w, fx, fy, cx, cy);
         double radio = Math.min(40.0, 16.0 + 6.0 * Math.min(edadM, 4));
-        double[] predM = pb != null ? pb : ar != null ? ar : propagada;
+        double[] predM = pb != null ? pb : dudoso ? (propagada != null ? propagada : ar) : (ar != null ? ar : propagada);
         if (predM != null && marcas.total() > 0) pm = marcas.seguir(predM, radio);
         if (pm == null && propagada != null && marcas.total() > 0) pm = marcas.seguir(propagada, radio * 1.5);
         if (pm == null && edadM >= 3 && nc % 3 == 0) {
-          double[] base = ar != null ? ar : propagada != null ? propagada : poseIner;
+          double[] base;
+          if (dudoso && ultM != null && (propagada != null || ar == null || nc % 6 == 0))
+            base = propagada != null ? propagada : Geo.pose(Geo.rot(poseIner != null ? poseIner : ultM), new double[] {ultM[9], ultM[10], ultM[11]});
+          else base = ar != null ? ar : propagada != null ? propagada : poseIner;
           if (base != null) pm = marcas.reubicar(base, 0.12);
         }
         if (pm == null) edadM++;
@@ -227,19 +246,22 @@ public class Reproducir {
           antM = edadM == 1 ? ultM : null;
           ultM = pm;
           edadM = 1;
+          giroDesdeM = null;
           if (rastrea) {
             boolean lejos = ar != null && Geo.distancia(ar, pm) > 0.01;
+            if (ar != null && marcas.usadas >= 12) errAr = 0.85 * errAr + 0.15 * Math.min(0.05, Geo.distancia(ar, pm));
             ha.corregirMundo(pm, pFis, pAncla, lejos ? 1.0 : 0.5);
-            if (hoja && !lejos && pm == ultM && marcas.usadas >= 12) ha.escalaConMarcas(pm, pFis);
+            if (hoja && !lejos && !dudoso && marcas.usadas >= 12) ha.escalaConMarcas(pm, pFis);
             pHoja = Geo.componer(pAncla, ha.corr);
             ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis));
           }
           cerca.fijarPose(pm);
         }
-      }
+      } else if (tapado) edadM++;
       double alfaB = pb != null ? ha.alfa() : -1;
       double[] ref = pb != null ? (ar != null ? ar : pb) : ar;
       if (pm != null) { pose = pm; fuente = "marcas"; }
+      else if (dudoso && propagada != null) { pose = propagada; fuente = "giro_tras_marcas"; }
       else if (edadM <= 20 && ar != null) { pose = ar; fuente = "arcore_tras_marcas"; }
       else if (modoCerca && cerca.confiable()) {
         if (ref != null && Math.abs(ref[10]) > 0.40) cerca.fijarPose(ref);
@@ -248,8 +270,9 @@ public class Reproducir {
       } else { pose = ref; fuente = pb != null ? "orillas" : "arcore"; }
       if (pose != null) poseIner = pose.clone();
       if (pose != null && y != null) {
-        marcas.confirmar(pose);
-        boolean confiable = pm != null || ha.buenos >= 3 || (!hoja && ar != null);
+        boolean confiable = pm != null || ha.buenos >= 3 || (!hoja && ar != null && !dudoso);
+        if (SIN_DUDA) marcas.confirmar(pose);
+        else if (confiable || !dudoso) marcas.confirmar(pose, confiable);
         if (confiable && nc % 2 == 0 && (marcas.usadas < 20 || (COBERTURA && marcas.cobertura < 0.5))) marcas.agregar(pose, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
       }
       ms = (System.nanoTime() - t0) / 1e6;

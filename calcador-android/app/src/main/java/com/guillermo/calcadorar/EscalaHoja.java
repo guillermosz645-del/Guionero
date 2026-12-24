@@ -13,7 +13,9 @@ import java.util.Arrays;
  */
 public final class EscalaHoja {
   private static final int MAXM = 90;
-  private static final int MAXR = 300;
+  // cada muestra nueva se compara con hasta 90 anteriores: con 300 razones la mediana solo "recordaba"
+  // las últimas 3 o 4 muestras y se dejaba llevar (en la grabación real bajó de 24 a 16 cm)
+  private static final int MAXR = 3000;
   /** Desplazamiento mínimo entre dos muestras para que su razón cuente (m). */
   static final double BASE_MIN = 0.04;
 
@@ -24,6 +26,15 @@ public final class EscalaHoja {
   private final double[] razones = new double[MAXR];
   private int nr = 0;
   private int ir = 0;
+
+  /**
+   * ARCore perdió el rastreo: su mundo puede quedar movido al volver, así que no se comparan
+   * muestras de antes con las de después (se conservan las razones ya medidas).
+   */
+  public void cortar() {
+    nm = 0;
+    im = 0;
+  }
 
   public void reiniciar() {
     nm = 0;
