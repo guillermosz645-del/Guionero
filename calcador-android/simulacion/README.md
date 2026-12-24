@@ -82,3 +82,14 @@ Prueba nueva: `-Dtapar=true` tapa las marcas 15 cuadros de cada 100 (`-Dsinduda=
 | Relocalizador solo probaba alturas ±15% (se bajó 4 cm de 12 tapado) | alturas de 0.6x a 1.6x | |
 | Perdido un rato, las marcas buenas se borraban por "fallar" (mapa quedó en 5) | sin pose comprobada no se castiga a las marcas | mapa intacto |
 | Simulador | — | sin cambios en inclinación y en tapado + brinco de ARCore |
+
+## v4.8: tres grabaciones de la 4.7 ("funcionó raro")
+
+`-Ddetectar=true` reproduce también la detección de la hoja al tocar (con ancla propia).
+
+| Hallazgo | Cambio | Resultado |
+| --- | --- | --- |
+| La hoja no se detectaba 3 veces seguidas (caía a "superficie" a 2 m): la calibración de orilla de la hoja anterior seguía puesta | `detectar()` busca sin calibración vieja; `reiniciar()` la borra | se detecta en todos los cuadros; hoja de 25 cm en vez de plano a 2 m |
+| ARCore "pegaba" en el piso (hoja de 1.5 m) | distancia de ARCore solo si da una hoja de 8 a 60 cm; si no, 25 cm y luego se mide | |
+| Acercándose desde lejos no se creaban marcas (de lejos las cruces eran muy chicas y de cerca no había pose comprobada) | se crean marcas con ARCore si es confiable y hubo pose comprobada hace ≤3 s | grabación 014141: cuadros con marcas 153 → 336 |
+| Al no creerle a ARCore el dibujo se congelaba 2 s | 1 s | |

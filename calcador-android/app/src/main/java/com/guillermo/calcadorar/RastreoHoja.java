@@ -717,6 +717,18 @@ public final class RastreoHoja {
    * acepta la hoja que la contiene. Verifica los 4 lados con el seguidor de bordes.
    */
   public Res detectar(double semX, double semY) {
+    // la hoja nueva puede tener otro tipo de orilla que la anterior: se busca sin la calibración vieja
+    // (en una grabación real la calibración de la hoja de antes hacía fallar la detección 3 veces)
+    double fueraAnt = fueraMax;
+    fueraMax = 1.0;
+    try {
+      return detectarSinCalibrar(semX, semY);
+    } finally {
+      fueraMax = fueraAnt;
+    }
+  }
+
+  private Res detectarSinCalibrar(double semX, double semY) {
     int[] ts = preparar();
     double f = (double) w / pw;
     double sx = semX >= 0 ? semX / f : -1;
@@ -869,7 +881,7 @@ public final class RastreoHoja {
    * Ordena las esquinas en sentido horario a la vista (y hacia abajo). Sin referencia empieza por la
    * de arriba a la izquierda; con referencia, por la que mejor coincide con ella.
    */
-  static double[] ordenar(double[] q, double[] ref) {
+  public static double[] ordenar(double[] q, double[] ref) {
     double cx = (q[0] + q[2] + q[4] + q[6]) / 4;
     double cy = (q[1] + q[3] + q[5] + q[7]) / 4;
     Integer[] ix = {0, 1, 2, 3};
@@ -913,13 +925,13 @@ public final class RastreoHoja {
   }
 
   /** Distancia media entre esquinas de dos cuadriláteros. */
-  static double distMedia(double[] a, double[] b) {
+  public static double distMedia(double[] a, double[] b) {
     double s = 0;
     for (int i = 0; i < 4; i++) s += Math.hypot(a[2 * i] - b[2 * i], a[2 * i + 1] - b[2 * i + 1]);
     return s / 4;
   }
 
-  static double diagonal(double[] q) {
+  public static double diagonal(double[] q) {
     return Math.max(Math.hypot(q[4] - q[0], q[5] - q[1]), Math.hypot(q[6] - q[2], q[7] - q[3]));
   }
 

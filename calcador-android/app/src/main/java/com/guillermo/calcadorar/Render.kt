@@ -61,7 +61,9 @@ class Render(private val act: MainActivity, private val est: Estado) :
     /** Si ARCore se separa de las marcas más que esto por cuadro (promedio), no se le cree (m). */
     private const val DUDA_AR = 0.003
     /** Cuadros que se sostiene el dibujo con el giroscopio si se tapan las marcas y ARCore no es confiable. */
-    private const val SOSTENER = 60
+    private const val SOSTENER = 30
+    /** Cuadros después de la última pose comprobada en que se pueden crear marcas con la pose de ARCore. */
+    private const val CREAR_CON_AR = 90
     /** Cuadros que se intenta encontrar la hoja después de tocarla. */
     private const val CUADROS_BUSCAR = 16
   }
@@ -127,6 +129,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var errAr = 0.0
   /** Giro acumulado desde la última pose por marcas (antes solo se usaba el del último cuadro). */
   private var giroDesdeM: DoubleArray? = null
+  /** Cuadros desde la última pose comprobada (por marcas u orillas). */
+  private var desdeComprobada = 999
   /** Última pose final, girada con el giroscopio mientras no haya medición (para reubicarse). */
   private var poseIner: DoubleArray? = null
 
@@ -486,9 +490,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
         // solo con una pose comprobada este cuadro (marcas u orillas): con una pose dudosa las marcas
         // "fallarían" por culpa de la pose y se borrarían las buenas
         val confiable = poseMarcas != null || ha.buenos >= 3 || (!hoja && ar != null && !arDudoso)
+        desdeComprobada = if (poseMarcas != null || ha.buenos >= 3) 0 else desdeComprobada + 1
         if (confiable || !arDudoso) marcas.confirmar(pose, confiable)
-        if (confiable && nCam % 2 == 0L && marcas.usadas < 20)
-          marcas.agregar(pose, if (hoja) ha.W else Double.NaN, if (hoja) ha.H else Double.NaN, 6)
+        // al acercarse desde lejos las cruces de lápiz eran muy chicas para volverse marcas y de cerca ya
+        // no había pose comprobada para crearlas: ARCore (si es confiable y se comprobó hace poco) basta
+        val conAr = !confiable && ar != null && !arDudoso && desdeComprobada <= CREAR_CON_AR
+        val base = if (confiable) pose else if (conAr) ar else null
+        if (base != null && nCam % 2 == 0L && marcas.usadas < 20)
+          marcas.agregar(base, if (hoja) ha.W else Double.NaN, if (hoja) ha.H else Double.NaN, 6)
       }
 
       if (pose != null && hayProyeccion) {
@@ -583,6 +592,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
   private fun olvidarMarcas() {
     marcas.reiniciar()
+    desdeComprobada = 0
     giroDesdeM = null
     errAr = 0.0
     ultM = null

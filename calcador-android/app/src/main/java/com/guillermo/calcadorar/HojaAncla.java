@@ -36,8 +36,12 @@ public final class HojaAncla {
     return Geo.pose(Geo.identidad(), new double[] {0, 0, 0});
   }
 
+  /** Ancho supuesto si ARCore no da una distancia creíble (m); luego se mide el real. */
+  static final double W_INICIAL = 0.25;
+
   public void reiniciar() {
     corr = identidad();
+    rast.fueraMax = 1.0;
     escala.reiniciar();
     ultEscala = null;
     revisiones = 0;
@@ -59,8 +63,10 @@ public final class HojaAncla {
     if (!Double.isFinite(asp) || asp < 0.2 || asp > 5) return null;
     double[] pose1 = rast.poseDesdeQuad(q, fx, fy, cx, cy, 1.0, asp);
     if (pose1 == null) return null;
-    double w = 0.28;
-    if (distHit > 0) {
+    // tamaño inicial: el que diga la distancia de ARCore al punto tocado, si es creíble; si ARCore
+    // "pega" en el piso o en otra superficie lejana, una hoja normal (después se mide la real)
+    double w = W_INICIAL;
+    if (distHit > 0 && distHit < 1.5) {
       double[] d = RastreoCercano.norm(new double[] {(semX - cx) / fx, (semY - cy) / fy, 1.0});
       double[] n = {pose1[1], pose1[4], pose1[7]};
       double[] p0 = {pose1[9], pose1[10], pose1[11]};
@@ -69,8 +75,8 @@ public final class HojaAncla {
         double dist1 = RastreoCercano.dot(n, p0) / den;
         if (dist1 > 1e-6) w = distHit / dist1;
       }
+      if (!(w >= 0.08 && w <= 0.6)) w = W_INICIAL;
     }
-    w = Math.max(0.06, Math.min(1.5, w));
     double[] tcp = rast.poseDesdeQuad(q, fx, fy, cx, cy, w, asp * w);
     if (tcp == null || rast.errorPose > 3.0) return null;
     W = w;

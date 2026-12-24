@@ -37,7 +37,11 @@ public class Reproducir {
   static boolean TAPAR = Boolean.getBoolean("tapar");
   static boolean SIN_DUDA = Boolean.getBoolean("sinduda");
   static final double DUDA_AR = 0.003;
-  static final int SOSTENER = 60;
+  static final int SOSTENER = 30;
+  static final int CREAR_CON_AR = 90;
+  /** Reproduce también la detección de la hoja al tocar (en vez de usar la colocación grabada). */
+  static boolean DETECTAR = Boolean.getBoolean("detectar");
+  static boolean SIN_CREAR_AR = Boolean.getBoolean("sincrearar");
   public static void main(String[] a) throws Exception {
     File zipF = new File(a[0]);
     File out = new File(a[1]);
@@ -161,6 +165,9 @@ public class Reproducir {
     long nc = 0; // cuadros de cámara procesados (la app ya no cuenta los repetidos de pantalla)
     double errAr = 0; // qué tanto se ha separado ARCore de las marcas (promedio, m por cuadro)
     int cuadrosDudoso = 0;
+    int desdeComprobada = 999;
+    int buscar = 0;
+    double[] semilla, candidato;
 
     void cuadro(long n, String[] f, Map<String, Integer> col, byte[] y, int w, int h, Map<Long, String[]> ev) {
       nc++;
@@ -181,8 +188,35 @@ public class Reproducir {
       if (giro != null) giroDesdeM = giroDesdeM != null && !SIN_DUDA ? mul(giroDesdeM, giro) : giro;
       fuente = "-";
       pose = null;
-      String[] rec = ev.get(n * 10 + 1);
+      String[] rec = DETECTAR ? null : ev.get(n * 10 + 1);
       if (rec != null && y != null) colocar(rec, f, col, y, w, h, fx, fy, cx, cy, pFis);
+      if (DETECTAR) {
+        String[] tq = ev.get(n * 10);
+        if (tq != null && tq[0].equals("toque")) {
+          buscar = 16;
+          semilla = new double[] {Double.parseDouble(tq[4]), Double.parseDouble(tq[5])};
+          candidato = null;
+        }
+        if (buscar > 0 && y != null && pFis != null && Double.isFinite(fx)) {
+          buscar--;
+          if (!(buscar % 2 == 1 && buscar > 0)) {
+            ha.rast.imagen(y, w, h, w);
+            RastreoHoja.Res r = ha.rast.detectar(semilla[0], semilla[1]);
+            if (r != null) {
+              boolean segura = r.calidad > 0.85 && r.minLado > 0.6;
+              boolean repetida = candidato != null && RastreoHoja.distMedia(RastreoHoja.ordenar(r.q, candidato), candidato) < 0.04 * RastreoHoja.diagonal(candidato);
+              if (segura || repetida) {
+                String[] e2 = new String[15];
+                e2[0] = "coloca_hoja"; e2[1] = "" + n; e2[2] = "-1"; e2[3] = "" + semilla[0]; e2[4] = "" + semilla[1]; e2[5] = e2[6] = "0";
+                for (int i = 0; i < 8; i++) e2[7 + i] = "" + r.q[i];
+                colocar(e2, f, col, y, w, h, fx, fy, cx, cy, pFis);
+                buscar = 0;
+              } else candidato = r.q;
+            }
+            if (buscar == 0 && !hoja) System.out.println("  (detección falló: caería a superficie)");
+          }
+        }
+      }
       if (ev.get(n * 10) != null && ev.get(n * 10)[0].equals("recolocar")) {
         ancla = null;
         hoja = false;
@@ -191,7 +225,7 @@ public class Reproducir {
         ms = (System.nanoTime() - t0) / 1e6;
         return;
       }
-      double[] pAncla = arr(f, col, "pancla0", 12);
+      double[] pAncla = DETECTAR ? ancla : arr(f, col, "pancla0", 12); // con detección propia, el ancla es la nuestra
       if (pAncla == null) pAncla = ancla;
       if (hoja && rastrea && nc % 30 == 0) {
         double fe = ha.revisarEscala(pAncla, pFis);
@@ -271,9 +305,12 @@ public class Reproducir {
       if (pose != null) poseIner = pose.clone();
       if (pose != null && y != null) {
         boolean confiable = pm != null || ha.buenos >= 3 || (!hoja && ar != null && !dudoso);
+        desdeComprobada = (pm != null || ha.buenos >= 3) ? 0 : desdeComprobada + 1;
         if (SIN_DUDA) marcas.confirmar(pose);
         else if (confiable || !dudoso) marcas.confirmar(pose, confiable);
-        if (confiable && nc % 2 == 0 && (marcas.usadas < 20 || (COBERTURA && marcas.cobertura < 0.5))) marcas.agregar(pose, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
+        boolean conAr = !SIN_CREAR_AR && !confiable && ar != null && !dudoso && desdeComprobada <= CREAR_CON_AR;
+        double[] base = confiable ? pose : conAr ? ar : null;
+        if (base != null && nc % 2 == 0 && (marcas.usadas < 20 || (COBERTURA && marcas.cobertura < 0.5))) marcas.agregar(base, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
       }
       ms = (System.nanoTime() - t0) / 1e6;
     }
@@ -309,6 +346,8 @@ public class Reproducir {
         cerca.reiniciar();
         ultM = antM = poseIner = null;
         edadM = 99;
+        errAr = 0;
+        desdeComprobada = 0;
         System.out.printf("  hoja colocada en cuadro %s: %.1f x %.1f cm, %d marcas iniciales%n", e[1], ha.W * 100, ha.H * 100, marcas.total());
       } else if (e[0].equals("coloca_superficie")) {
         double[] pA = arr(f, col, "pancla0", 12);
