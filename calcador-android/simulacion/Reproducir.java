@@ -85,6 +85,11 @@ public class Reproducir {
           conImg++;
         }
       }
+      if (y == null && !f[col.get("img")].equals("1") && eventos.get(n * 10 + 1) == null) {
+        // cuadro sin imagen (la app guarda 1 de cada 2): solo datos; se salta y el siguiente usa el
+        // giro acumulado desde el último cuadro procesado
+        continue;
+      }
       e.cuadro(n, f, col, y, w, h, eventos);
       if (e.pose != null) conPose++;
       else if (e.ancla != null) oculto++;

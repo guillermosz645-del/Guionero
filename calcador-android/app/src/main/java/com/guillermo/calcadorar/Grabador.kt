@@ -38,7 +38,9 @@ class Grabador(private val ctx: Context) {
     /** Tope de tamaño (para que se pueda mandar) y de duración. */
     const val MAX_BYTES = 24L * 1024 * 1024
     const val MAX_SEG = 45
-    private const val CALIDAD = 88
+    private const val CALIDAD = 82
+    /** Imagen en 1 de cada N cuadros (los datos de ARCore y giroscopio van en todos). */
+    private const val CADA_IMAGEN = 2
     val CABECERA =
       "cuadro,img,ts,rastrea,razon,fx,fy,cx,cy,w,h," +
         (0 until 12).joinToString(",") { "pfis$it" } + "," +
@@ -105,7 +107,7 @@ class Grabador(private val ctx: Context) {
     if (!activo) return
     var conImagen = false
     val z = zip
-    if (y != null && w > 0 && h > 0 && z != null) {
+    if (y != null && w > 0 && h > 0 && z != null && n % CADA_IMAGEN == 0L) {
       if (pendientes.get() < 8) {
         // NV21 con color neutro: el compresor JPEG del sistema lo hace rápido
         val nv21 = ByteArray(w * h * 3 / 2)
