@@ -34,9 +34,15 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Dibuja la cámara y la imagen. Corre en el hilo de OpenGL.
@@ -154,6 +160,40 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var tsCamara = 0L
   private var dibujoAnt = false
 
+  // ---- vista desde arriba, no tapar la mano y revisar (v4.9) ----
+  private var shaderCalco: Shader? = null
+  private var shaderArriba: Shader? = null
+  private lateinit var pantallaCompleta: Mesh
+  private var texTrazado: Texture? = null
+  /** NDC de la pantalla -> coordenada de textura de la cámara (afín, 2x3). */
+  private val afinTex = FloatArray(6)
+  private var hayAfinTex = false
+  /** Punto de la hoja -> coordenada de textura de la cámara (homogénea). */
+  private val hojaATex = FloatArray(16)
+  private var hayHojaATex = false
+  /** Vista de arriba: hoja -> NDC (4x4) y NDC -> hoja (3x3). */
+  private val arribaProj = FloatArray(16)
+  private val ndcAHoja = FloatArray(9)
+  private var hayArriba = false
+  private var arrLx = 0.0
+  private var arrLz = 0.0
+  private var arrAng = 0.0
+  private var arrLogD = 0.0
+  private var arrIni = false
+  private val identidad = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+  /** Brillo del papel (0..1), de la imagen de CPU. */
+  private var blanco = 0.8f
+  private var fallaModos = false
+  // revisar: rejilla del dibujo (líneas) y qué partes ya se trazaron
+  private var refW = 0
+  private var refH = 0
+  private var refLinea = BooleanArray(0)
+  private var listaLinea = IntArray(0)
+  private var trazado = ByteArray(0)
+  private var nTrazado = 0
+  private var idxRev = 0
+  private var trazadoSucio = false
+
   private val session: Session?
     get() = act.sesion.session
 
@@ -181,12 +221,93 @@ class Render(private val act: MainActivity, private val est: Estado) :
           .setCullFace(false)
           .setBlend(Shader.BlendFactor.ONE, Shader.BlendFactor.ONE_MINUS_SRC_ALPHA)
       textura = Texture(render, Texture.Target.TEXTURE_2D, Texture.WrapMode.CLAMP_TO_EDGE, true)
+      crearModos(render)
       texturaLista = false
       if (est.bitmapPendiente == null) est.bitmapPendiente = ultimoBitmap
     } catch (e: IOException) {
       Log.e(TAG, "No se pudo leer un archivo interno", e)
       act.mostrarError("No se pudo leer un archivo interno: $e")
     }
+  }
+
+  /** Shaders de la vista de arriba, no tapar la mano y revisar. Si fallan, la app sigue sin ellos. */
+  private fun crearModos(render: SampleRender) {
+    try {
+      shaderCalco =
+        Shader.createFromAssets(render, "shaders/calco.vert", "shaders/calco.frag", null)
+          .setDepthTest(false)
+          .setDepthWrite(false)
+          .setCullFace(false)
+          .setBlend(Shader.BlendFactor.ONE, Shader.BlendFactor.ONE_MINUS_SRC_ALPHA)
+      shaderArriba =
+        Shader.createFromAssets(render, "shaders/arriba.vert", "shaders/arriba.frag", null)
+          .setDepthTest(false)
+          .setDepthWrite(false)
+          .setCullFace(false)
+      val ndc = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+      pantallaCompleta =
+        Mesh(render, Mesh.PrimitiveMode.TRIANGLE_STRIP, null, arrayOf(VertexBuffer(render, 2, buffer(ndc))))
+      val t = Texture(render, Texture.Target.TEXTURE_2D, Texture.WrapMode.CLAMP_TO_EDGE, false)
+      texTrazado = t
+      subirTrazado(t, 1, 1, ByteArray(1))
+      refW = 0
+      refH = 0
+      ultimoBitmap?.let { prepararRevision(it) }
+    } catch (e: Exception) {
+      Log.e(TAG, "modos", e)
+      shaderCalco = null
+      shaderArriba = null
+    }
+  }
+
+  private fun subirTrazado(t: Texture, w: Int, h: Int, datos: ByteArray) {
+    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, t.textureId)
+    GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+    GLES30.glTexImage2D(
+      GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, w, h, 0, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE,
+      ByteBuffer.wrap(datos)
+    )
+    GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+  }
+
+  /**
+   * Revisar: rejilla del dibujo (hasta 256 de lado) con qué celdas son línea. Se toma lo más oscuro
+   * de cada celda para que las líneas finas no se pierdan al reducir.
+   */
+  private fun prepararRevision(bmp: Bitmap) {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return
+    val k = max(1, (max(w, h) + 255) / 256)
+    val gw = (w + k - 1) / k
+    val gh = (h + k - 1) / k
+    val minimo = IntArray(gw * gh) { 255 }
+    val fila = IntArray(w)
+    for (y in 0 until h) {
+      bmp.getPixels(fila, 0, w, 0, y, w, 1)
+      val gy = y / k
+      for (x in 0 until w) {
+        val p = fila[x]
+        if ((p ushr 24) < 128) continue
+        val l = (((p shr 16) and 255) * 299 + ((p shr 8) and 255) * 587 + (p and 255) * 114) / 1000
+        val i = gy * gw + x / k
+        if (l < minimo[i]) minimo[i] = l
+      }
+    }
+    val linea = BooleanArray(gw * gh) { minimo[it] < 128 }
+    refLinea = linea
+    listaLinea = (0 until gw * gh).filter { linea[it] }.toIntArray()
+    refW = gw
+    refH = gh
+    reiniciarRevision()
+  }
+
+  private fun reiniciarRevision() {
+    trazado = ByteArray(refW * refH)
+    nTrazado = 0
+    idxRev = 0
+    trazadoSucio = true
   }
 
   private fun crearCuadro(render: SampleRender): Mesh {
@@ -219,6 +340,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     texturaLista = true
     ultimoBitmap = bmp
+    if (texTrazado != null) prepararRevision(bmp)
     synchronized(est.lock) { est.aspecto = bmp.height.toFloat() / bmp.width.toFloat() }
   }
 
@@ -273,6 +395,14 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val ts = frame.timestamp
     if (ts != 0L && ts == tsCamara) {
       fondo.updateDisplayGeometry(frame)
+      if (est.vistaArriba && dibujoAnt && hayArriba && dibujarArriba(render)) {
+        if (texturaLista) {
+          est.matrizLocal(local)
+          Matrix.multiplyMM(mvp, 0, arribaProj, 0, local, 0)
+          dibujarCalco(render, mvp, local, est.opacidad)
+        }
+        return
+      }
       fondo.drawBackground(render)
       if (est.verSuperficie && hayProyeccion && frame.camera.trackingState == TrackingState.TRACKING) {
         planos.drawPlanes(
@@ -287,7 +417,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
         Matrix.multiplyMM(model, 0, anchorM, 0, local, 0)
         Matrix.multiplyMM(mv, 0, view, 0, model, 0)
         Matrix.multiplyMM(mvp, 0, proj, 0, mv, 0)
-        dibujarImagen(render, mvp, est.opacidad)
+        dibujarCalco(render, mvp, local, est.opacidad)
       }
       return
     }
@@ -300,6 +430,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
     if (est.recolocar) {
       est.recolocar = false
+      reiniciarRevision()
+      arrIni = false
       act.grabador.evento("recolocar,$cuadroN")
       ancla?.detach()
       ancla = null
@@ -323,7 +455,9 @@ class Render(private val act: MainActivity, private val est: Estado) :
     }
 
     fondo.updateDisplayGeometry(frame)
-    if (frame.timestamp != 0L) fondo.drawBackground(render)
+    if (frame.timestamp != 0L && !est.vistaArriba) fondo.drawBackground(render)
+    calcularAfinTextura(frame)
+    hayHojaATex = false
 
     if (rastrea) {
       camera.getProjectionMatrix(proj, 0, Z_NEAR, Z_FAR)
@@ -349,7 +483,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
 
     // imagen de CPU: hace falta para buscar la hoja, seguir sus orillas o el modo cerca
     val grabando = act.grabador.activo
-    val necesito = buscar > 0 || (ancla != null && (hoja || est.modoCerca)) || grabando
+    val necesito =
+      buscar > 0 ||
+        (ancla != null && (hoja || est.modoCerca || est.revisar || est.noTaparMano)) ||
+        grabando
     val hayImagen = necesito && leerImagen(frame, camera)
 
     if (buscar > 0) buscarHoja(frame, camera, session, rastrea, pFis, hayImagen)
@@ -510,12 +647,32 @@ class Render(private val act: MainActivity, private val est: Estado) :
         System.arraycopy(am, 0, anchorM, 0, 16)
         est.guardarFoto(proj, view, anchorM, anchoVp, altoVp)
         dibujar = true
+        calcularHojaATex()
       } else {
         est.olvidarFoto()
       }
     }
 
-    if (rastrea && est.verSuperficie) {
+    if (hayImagen) medirBlanco()
+    if (dibujar && est.revisar && hayImagen && hayIntr) actualizarRevision(regPose)
+
+    var enArriba = false
+    if (est.vistaArriba) {
+      if (dibujar && calcularArriba() && dibujarArriba(render)) {
+        enArriba = true
+        // los toques se convierten en puntos de la hoja con la vista de arriba
+        est.guardarFoto(arribaProj, identidad, identidad, anchoVp, altoVp)
+        if (texturaLista) {
+          est.matrizLocal(local)
+          Matrix.multiplyMM(mvp, 0, arribaProj, 0, local, 0)
+          dibujarCalco(render, mvp, local, est.opacidad)
+        }
+      } else if (frame.timestamp != 0L) {
+        fondo.drawBackground(render)
+      }
+    }
+
+    if (!enArriba && rastrea && est.verSuperficie) {
       planos.drawPlanes(
         render,
         session.getAllTrackables(Plane::class.java),
@@ -524,12 +681,16 @@ class Render(private val act: MainActivity, private val est: Estado) :
       )
     }
 
-    if (dibujar && texturaLista) {
+    if (!enArriba && dibujar && texturaLista) {
       est.matrizLocal(local)
       Matrix.multiplyMM(model, 0, anchorM, 0, local, 0)
       Matrix.multiplyMM(mv, 0, view, 0, model, 0)
       Matrix.multiplyMM(mvp, 0, proj, 0, mv, 0)
-      dibujarImagen(render, mvp, est.opacidad)
+      dibujarCalco(render, mvp, local, est.opacidad)
+    }
+    if (trazadoSucio && texTrazado != null && refW > 0 && (nCam % 6 == 0L || nTrazado == 0)) {
+      subirTrazado(texTrazado!!, refW, refH, trazado)
+      trazadoSucio = false
     }
 
     dibujoAnt = dibujar
@@ -599,6 +760,261 @@ class Render(private val act: MainActivity, private val est: Estado) :
     antM = null
     edadM = 99
     poseIner = null
+  }
+
+  /** NDC de la pantalla -> textura de la cámara: es afín, basta con 3 esquinas. */
+  private fun calcularAfinTextura(frame: Frame) {
+    val ndc = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f)
+    val uv = FloatArray(6)
+    try {
+      frame.transformCoordinates2d(
+        Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndc, Coordinates2d.TEXTURE_NORMALIZED, uv
+      )
+    } catch (e: Exception) {
+      return
+    }
+    for (k in 0..1) {
+      val o = uv[k]
+      val ax = (uv[2 + k] - o) / 2f
+      val ay = (uv[4 + k] - o) / 2f
+      afinTex[3 * k] = ax
+      afinTex[3 * k + 1] = ay
+      afinTex[3 * k + 2] = o + ax + ay
+    }
+    hayAfinTex = true
+  }
+
+  /** Punto de la hoja -> textura de la cámara: afín · proyección · vista · ancla. */
+  private fun calcularHojaATex() {
+    if (!hayAfinTex) return
+    val aff = FloatArray(16)
+    aff[0] = afinTex[0]
+    aff[4] = afinTex[1]
+    aff[12] = afinTex[2]
+    aff[1] = afinTex[3]
+    aff[5] = afinTex[4]
+    aff[13] = afinTex[5]
+    aff[15] = 1f
+    val pv = FloatArray(16)
+    val pva = FloatArray(16)
+    Matrix.multiplyMM(pv, 0, proj, 0, view, 0)
+    Matrix.multiplyMM(pva, 0, pv, 0, anchorM, 0)
+    Matrix.multiplyMM(hojaATex, 0, aff, 0, pva, 0)
+    hayHojaATex = true
+  }
+
+  /**
+   * Vista de arriba: una cámara virtual justo encima del punto que mira el celular, con el mismo giro
+   * en la pantalla y el mismo tamaño aparente, pero sin inclinación y suavizada (no tiembla).
+   */
+  private fun calcularArriba(): Boolean {
+    if (!hayHojaATex) return false
+    val va = FloatArray(16)
+    val inv = FloatArray(16)
+    Matrix.multiplyMM(va, 0, view, 0, anchorM, 0)
+    if (!Matrix.invertM(inv, 0, va, 0)) return false
+    // en inv: columna 0 = derecha de la pantalla, columna 2 = hacia atrás, columna 3 = cámara (en la hoja)
+    val cx = inv[12].toDouble()
+    val cy = inv[13].toDouble()
+    val cz = inv[14].toDouble()
+    val dx = -inv[8].toDouble()
+    val dy = -inv[9].toDouble()
+    val dz = -inv[10].toDouble()
+    var lx = cx
+    var lz = cz
+    if (dy < -0.15) {
+      val lam = -cy / dy
+      lx = cx + lam * dx
+      lz = cz + lam * dz
+    }
+    val d = max(0.03, sqrt((lx - cx) * (lx - cx) + cy * cy + (lz - cz) * (lz - cz)))
+    val rx = inv[0].toDouble()
+    val rz = inv[2].toDouble()
+    if (hypot(rx, rz) < 0.2 && arrIni) {
+      // la pantalla está casi de canto respecto a la hoja: se conserva el giro anterior
+    } else if (!arrIni) {
+      arrAng = atan2(rz, rx)
+    } else {
+      var da = atan2(rz, rx) - arrAng
+      while (da > PI) da -= 2 * PI
+      while (da < -PI) da += 2 * PI
+      arrAng += 0.2 * da
+    }
+    if (!arrIni) {
+      arrLx = lx
+      arrLz = lz
+      arrLogD = ln(d)
+      arrIni = true
+    } else {
+      arrLx += 0.2 * (lx - arrLx)
+      arrLz += 0.2 * (lz - arrLz)
+      arrLogD += 0.2 * (ln(d) - arrLogD)
+    }
+    val dd = exp(arrLogD)
+    val sx = proj[0] / dd
+    val sy = proj[5] / dd
+    val ux = sin(arrAng)
+    val uz = -cos(arrAng)
+    val r0 = cos(arrAng)
+    val r1 = sin(arrAng)
+    java.util.Arrays.fill(arribaProj, 0f)
+    arribaProj[0] = (sx * r0).toFloat()
+    arribaProj[1] = (sy * ux).toFloat()
+    arribaProj[6] = -1f
+    arribaProj[8] = (sx * r1).toFloat()
+    arribaProj[9] = (sy * uz).toFloat()
+    arribaProj[12] = (-sx * (r0 * arrLx + r1 * arrLz)).toFloat()
+    arribaProj[13] = (-sy * (ux * arrLx + uz * arrLz)).toFloat()
+    arribaProj[15] = 1f
+    ndcAHoja[0] = (r0 / sx).toFloat()
+    ndcAHoja[1] = (r1 / sx).toFloat()
+    ndcAHoja[2] = 0f
+    ndcAHoja[3] = (ux / sy).toFloat()
+    ndcAHoja[4] = (uz / sy).toFloat()
+    ndcAHoja[5] = 0f
+    ndcAHoja[6] = arrLx.toFloat()
+    ndcAHoja[7] = arrLz.toFloat()
+    ndcAHoja[8] = 1f
+    hayArriba = true
+    return true
+  }
+
+  /** Pinta la cámara "aplanada" (vista de arriba). false si no se pudo. */
+  private fun dibujarArriba(render: SampleRender): Boolean {
+    val s = shaderArriba ?: return false
+    return try {
+      s.setTexture("u_Camara", fondo.cameraColorTexture)
+        .setMat4("u_HojaATex", hojaATex)
+        .setMat3("u_NdcAHoja", ndcAHoja)
+      render.draw(pantallaCompleta, s)
+      true
+    } catch (e: Exception) {
+      falloModos(e)
+      false
+    }
+  }
+
+  /** La imagen sobre la hoja; con "no tapar la mano" o "revisar" usa el shader que mira la cámara. */
+  private fun dibujarCalco(render: SampleRender, m: FloatArray, loc: FloatArray, opacidad: Float) {
+    val s = shaderCalco
+    val mano = est.noTaparMano && hayHojaATex
+    val rev = est.revisar && refW > 0
+    if (s == null || texTrazado == null || (!mano && !rev)) {
+      dibujarImagen(render, m, opacidad)
+      return
+    }
+    try {
+      s.setMat4("u_ModelViewProjection", m)
+        .setMat4("u_Local", loc)
+        .setTexture("u_Texture", textura!!)
+        .setTexture("u_Trazado", texTrazado!!)
+        .setTexture("u_Camara", fondo.cameraColorTexture)
+        .setMat4("u_HojaATex", hojaATex)
+        .setFloat("u_Opacity", opacidad)
+        .setInt("u_Mode", if (est.filtro == 1) 1 else 0)
+        .setInt("u_Grid", if (est.cuadricula) 1 else 0)
+        .setInt("u_Mano", if (mano) 1 else 0)
+        .setInt("u_Revisar", if (rev) 1 else 0)
+        .setFloat("u_Blanco", blanco)
+        .setFloat("u_Paso", 0.0025f)
+      render.draw(cuadro, s)
+    } catch (e: Exception) {
+      falloModos(e)
+      dibujarImagen(render, m, opacidad)
+    }
+  }
+
+  private fun falloModos(e: Exception) {
+    Log.e(TAG, "modos", e)
+    if (!fallaModos) act.aviso("La vista de arriba / no tapar la mano no funcionan en este celular: $e")
+    fallaModos = true
+    shaderCalco = null
+    shaderArriba = null
+  }
+
+  /** Brillo del papel: el 85% más claro de la imagen (la hoja suele llenar la vista). */
+  private fun medirBlanco() {
+    if (imgW <= 0 || imgH <= 0) return
+    val hist = IntArray(256)
+    var n = 0
+    var y = 0
+    while (y < imgH) {
+      var x = 0
+      val base = y * imgStride
+      while (x < imgW) {
+        hist[yBuf[base + x].toInt() and 255]++
+        n++
+        x += 8
+      }
+      y += 8
+    }
+    var acum = 0
+    val meta = (n * 0.85).toInt()
+    for (v in 0..255) {
+      acum += hist[v]
+      if (acum >= meta) {
+        blanco = 0.8f * blanco + 0.2f * (v / 255f)
+        return
+      }
+    }
+  }
+
+  /**
+   * Revisar: cada cuadro se revisan unas celdas de las líneas del dibujo: si en la foto hay un trazo
+   * de lápiz ahí (más oscuro que el papel de alrededor, con 1.2 mm de tolerancia), queda como trazada.
+   */
+  private fun actualizarRevision(pose: DoubleArray?) {
+    val p = pose ?: return
+    val lista = listaLinea
+    if (refW == 0 || lista.isEmpty()) return
+    est.matrizLocal(local)
+    val (fx, fy, cx, cy) = intr.toList()
+    val lim = (blanco * 255f * 0.5f).toInt()
+    var hechas = 0
+    while (hechas < 2500) {
+      if (idxRev >= lista.size) idxRev = 0
+      val celda = lista[idxRev++]
+      hechas++
+      if (trazado[celda].toInt() != 0) continue
+      val u = ((celda % refW) + 0.5) / refW - 0.5
+      val v = ((celda / refW) + 0.5) / refH - 0.5
+      // punto de la hoja (modelo -> hoja) y luego a la cámara (visión): X = R^T (s - t)
+      val sx = local[0] * u + local[8] * v + local[12] - p[9]
+      val sy = local[1] * u + local[9] * v + local[13] - p[10]
+      val sz = local[2] * u + local[10] * v + local[14] - p[11]
+      val xc = p[0] * sx + p[3] * sy + p[6] * sz
+      val yc = p[1] * sx + p[4] * sy + p[7] * sz
+      val zc = p[2] * sx + p[5] * sy + p[8] * sz
+      if (zc < 0.02) continue
+      val px = fx * xc / zc + cx
+      val py = fy * yc / zc + cy
+      val rr = fx * 0.003 / zc
+      val tt = max(1.0, fx * 0.0012 / zc)
+      if (px < rr + 1 || py < rr + 1 || px > imgW - rr - 2 || py > imgH - rr - 2) continue
+      var fondoMax = 0
+      for (k in 0 until 8) {
+        val a = k * PI / 4
+        val g = gris(px + rr * cos(a), py + rr * sin(a))
+        if (g > fondoMax) fondoMax = g
+      }
+      if (fondoMax < lim) continue // sombra fuerte o la mano encima: no se sabe
+      var tinta = gris(px, py)
+      tinta = min(tinta, gris(px + tt, py))
+      tinta = min(tinta, gris(px - tt, py))
+      tinta = min(tinta, gris(px, py + tt))
+      tinta = min(tinta, gris(px, py - tt))
+      if (tinta < 0.78 * fondoMax && fondoMax - tinta > 12) {
+        trazado[celda] = 255.toByte()
+        nTrazado++
+        trazadoSucio = true
+      }
+    }
+  }
+
+  private fun gris(x: Double, y: Double): Int {
+    val xi = x.toInt().coerceIn(0, imgW - 1)
+    val yi = y.toInt().coerceIn(0, imgH - 1)
+    return yBuf[yi * imgStride + xi].toInt() and 255
   }
 
   private fun dibujarImagen(render: SampleRender, m: FloatArray, opacidad: Float) {
@@ -909,6 +1325,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val detalle =
       buildString {
         if (hoja) append(" · orillas ${ha.buenos}/4")
+        if (est.revisar && listaLinea.isNotEmpty()) append(" · trazado ${100 * nTrazado / listaLinea.size}%")
         if (marcas.total() > 0) append(" · marcas ${marcas.usadas}/${marcas.confirmadas()} · ${msMarcas.roundToInt()} ms")
         if (act.grabador.activo)
           append(" · ● REC ${act.grabador.segundos()} s ${act.grabador.bytes / 1_000_000} MB")

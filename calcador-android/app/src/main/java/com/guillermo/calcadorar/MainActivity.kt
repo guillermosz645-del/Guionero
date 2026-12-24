@@ -72,6 +72,10 @@ class MainActivity : AppCompatActivity() {
   private lateinit var btnCerca: Button
   private lateinit var btnRecolocar: Button
   private lateinit var btnGrabar: Button
+  private lateinit var btnArriba: Button
+  private lateinit var btnMano: Button
+  private lateinit var btnRevisar: Button
+  private lateinit var filaVistas: View
   /** Grabador de diagnóstico (lo usa el render en cada cuadro). */
   val grabador by lazy { Grabador(applicationContext) }
   private lateinit var btnModoAR: Button
@@ -194,6 +198,37 @@ class MainActivity : AppCompatActivity() {
     btnCerca = findViewById(R.id.cerca)
     btnRecolocar = findViewById(R.id.replace)
     btnGrabar = findViewById(R.id.grabar)
+    btnArriba = findViewById(R.id.arriba)
+    btnMano = findViewById(R.id.mano)
+    btnRevisar = findViewById(R.id.revisar)
+    filaVistas = findViewById(R.id.filaVistas)
+    btnArriba.setOnClickListener {
+      est.vistaArriba = !est.vistaArriba
+      refrescarBotones()
+      guardarAjustes()
+      aviso(
+        if (est.vistaArriba) "Vista de arriba: la hoja se ve plana y quieta, como si estuvieras justo encima."
+        else "Vista normal de la cámara."
+      )
+    }
+    btnMano.setOnClickListener {
+      est.noTaparMano = !est.noTaparMano
+      refrescarBotones()
+      guardarAjustes()
+      aviso(
+        if (est.noTaparMano) "El dibujo ya no se pinta encima de tu mano ni del lápiz."
+        else "El dibujo se pinta encima de todo."
+      )
+    }
+    btnRevisar.setOnClickListener {
+      est.revisar = !est.revisar
+      refrescarBotones()
+      aviso(
+        if (est.revisar)
+          "Revisar: verde = ya lo trazaste, rojo = falta. Pasa el celular por toda la hoja. (Mejor con \"Solo líneas\".)"
+        else "Revisar apagado."
+      )
+    }
     btnGrabar.setOnClickListener { if (grabador.activo) terminarGrabacion(true) else empezarGrabacion() }
     grabador.alTope = { runOnUiThread { if (grabador.activo) terminarGrabacion(true) } }
     btnModoAR = findViewById(R.id.modoAR)
@@ -367,10 +402,14 @@ class MainActivity : AppCompatActivity() {
     btnModoAR.isSelected = est.modo == Estado.AR
     btnModoFija.isSelected = est.modo == Estado.FIJA
     btnModoPantalla.isSelected = est.modo == Estado.PANTALLA
+    btnArriba.isSelected = est.vistaArriba
+    btnMano.isSelected = est.noTaparMano
+    btnRevisar.isSelected = est.revisar
     val enAR = if (est.modo == Estado.AR) View.VISIBLE else View.GONE
     btnCerca.visibility = enAR
     btnSuperficie.visibility = enAR
     btnRecolocar.visibility = enAR
+    filaVistas.visibility = enAR
   }
 
   // ---------------- Grabador de diagnóstico ----------------
@@ -704,6 +743,8 @@ class MainActivity : AppCompatActivity() {
     est.filtro = prefs.getInt("filtro", 0).coerceIn(0, 2)
     est.cuadricula = prefs.getBoolean("cuadricula", false)
     est.modoCerca = prefs.getBoolean("modoCerca", true)
+    est.vistaArriba = prefs.getBoolean("vistaArriba", false)
+    est.noTaparMano = prefs.getBoolean("noTaparMano", false)
     est.anchoM = prefs.getFloat("anchoM", 0.20f).coerceIn(MIN_CM / 100f, MAX_CM / 100f)
     est.modo = prefs.getInt("modo", Estado.AR).coerceIn(0, 2)
     brilloMaximo(est.modo == Estado.PANTALLA)
@@ -720,6 +761,8 @@ class MainActivity : AppCompatActivity() {
       .putInt("filtro", est.filtro)
       .putBoolean("cuadricula", est.cuadricula)
       .putBoolean("modoCerca", est.modoCerca)
+      .putBoolean("vistaArriba", est.vistaArriba)
+      .putBoolean("noTaparMano", est.noTaparMano)
       .putInt("modo", est.modo)
       .putFloat("anchoM", synchronized(est.lock) { est.anchoM })
       .apply()

@@ -86,6 +86,12 @@
       <Button android:id="@+id/modoPantalla" style="@style/Boton" android:layout_marginStart="8dp" android:text="Pantalla"/>
     </LinearLayout>
 
+    <LinearLayout android:id="@+id/filaVistas" style="@style/Fila">
+      <Button android:id="@+id/arriba" style="@style/Boton" android:text="Vista arriba"/>
+      <Button android:id="@+id/mano" style="@style/Boton" android:layout_marginStart="8dp" android:text="No tapar mano"/>
+      <Button android:id="@+id/revisar" style="@style/Boton" android:layout_marginStart="8dp" android:text="Revisar"/>
+    </LinearLayout>
+
     <LinearLayout style="@style/Fila">
       <Button
           android:id="@+id/pick"

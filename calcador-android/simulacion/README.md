@@ -93,3 +93,17 @@ Prueba nueva: `-Dtapar=true` tapa las marcas 15 cuadros de cada 100 (`-Dsinduda=
 | ARCore "pegaba" en el piso (hoja de 1.5 m) | distancia de ARCore solo si da una hoja de 8 a 60 cm; si no, 25 cm y luego se mide | |
 | Acercándose desde lejos no se creaban marcas (de lejos las cruces eran muy chicas y de cerca no había pose comprobada) | se crean marcas con ARCore si es confiable y hubo pose comprobada hace ≤3 s | grabación 014141: cuadros con marcas 153 → 336 |
 | Al no creerle a ARCore el dibujo se congelaba 2 s | 1 s | |
+
+## v4.9: modos nuevos (en la fila "Vista arriba · No tapar mano · Revisar", solo en AR)
+
+- **Vista arriba**: cámara virtual justo encima del punto que mira el celular (mismo giro y tamaño
+  aparente, sin inclinación, suavizada). Cada punto de la hoja se busca en la textura de la cámara con
+  `afín(NDC→textura) · proyección · vista · ancla`. Verificado numéricamente (`/tmp/verif.py`): sin
+  inclinación la vista de arriba es idéntica a la de AR; con inclinación no se espeja y el toque cae
+  en el mismo punto de la hoja.
+- **No tapar mano**: el shader del dibujo mira la cámara en 5 puntos de la hoja separados 2.5 mm;
+  piel, colores fuertes (lápiz) o muy oscuro en 4 o 5 → no se pinta ahí. Los trazos finos no cuentan.
+  Probado en las fotos a color (lápiz amarillo, mano, pantalón oscuro): el papel queda libre.
+- **Revisar**: líneas del dibujo (celdas de hasta 256 de lado, lo más oscuro de cada celda) en rojo;
+  pasan a verde cuando en la imagen hay un trazo más oscuro que el papel de alrededor (anillo de 3 mm,
+  tolerancia 1.2 mm). Se acumula y se muestra el % trazado.

@@ -31,6 +31,12 @@ class Estado {
   @Volatile var flash = false
   /** Modo cerca: ratón óptico + giroscopio para acercarse a la hoja. */
   @Volatile var modoCerca = true
+  /** Vista desde arriba: la hoja aplanada y estable, como si la cámara estuviera justo encima. */
+  @Volatile var vistaArriba = false
+  /** El dibujo no se pinta encima de la mano ni del lápiz. */
+  @Volatile var noTaparMano = false
+  /** Revisar: líneas del dibujo en verde (ya trazadas) y rojo (faltan). */
+  @Volatile var revisar = false
 
   // --- modo de la app ---
   /** 0 = AR sobre la hoja, 1 = Fija (la imagen quieta en la pantalla), 2 = Pantalla (calcar encima). */

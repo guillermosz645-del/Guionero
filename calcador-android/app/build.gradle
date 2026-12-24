@@ -8,8 +8,8 @@ android {
         // ARCore "AR Required" exige minSdk 24
         minSdkVersion 24
         targetSdkVersion 37
-        versionCode 10
-        versionName '4.8'
+        versionCode 11
+        versionName '4.9'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
