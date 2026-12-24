@@ -32,7 +32,10 @@ public final class RastreoMarcas {
   /** Confirmaciones para que una marca a prueba cuente en la pose. */
   static final int CONFIRMAR = 3;
   /** Marcas que se buscan como máximo por cuadro (tiempo). */
-  static final int MAX_INTENTOS = 28;
+  static int MAX_INTENTOS = Integer.getInteger("calc.intentos", 28);
+  /** Reparte las marcas buscadas por toda la imagen (rejilla) en vez de tomarlas en orden del mapa. */
+  static boolean REPARTIR = !Boolean.getBoolean("calc.sinrepartir");
+  static final int RX = 4, RY = 3;
 
   static final class Marca {
     double x;
@@ -81,6 +84,8 @@ public final class RastreoMarcas {
   public double rms;
   public double ms;
   public int agregadas;
+  /** Fracción de las celdas de una rejilla 4x3 de la imagen que tienen una marca encontrada. */
+  public double cobertura;
 
   public void reiniciar() {
     mapa.clear();
@@ -221,21 +226,48 @@ public final class RastreoMarcas {
       m.medida = false;
       m.intentada = false;
     }
+    // candidatas: las que caen en la imagen a un tamaño utilizable, confirmadas primero; luego se
+    // toman por turnos de cada celda de una rejilla para que queden repartidas (mejor geometría)
+    ArrayList<Marca> cand = new ArrayList<>();
+    ArrayList<Integer> celda = new ArrayList<>();
+    for (int pasada = 0; pasada < 2; pasada++) {
+      ArrayList<ArrayList<Marca>> cel = new ArrayList<>();
+      for (int c = 0; c < RX * RY; c++) cel.add(new ArrayList<>());
+      for (Marca m : mapa) {
+        if ((pasada == 0) != m.fija) continue;
+        if (!proyectar(Tcp, m.x, m.z, p)) continue;
+        double mg = 0.02 * nw[0];
+        if (p[0] < mg || p[1] < mg || p[0] > nw[0] - mg || p[1] > nh[0] - mg) continue;
+        double f = escalaLocal(Tcp, m.x, m.z) * m.s; // píxeles por muestra del parche
+        if (f < 0.35) continue; // demasiado chica a esta distancia
+        int c = REPARTIR ? Math.min(RX - 1, (int) (p[0] * RX / nw[0])) + RX * Math.min(RY - 1, (int) (p[1] * RY / nh[0])) : 0;
+        cel.get(c).add(m);
+      }
+      boolean quedan = true;
+      for (int k = 0; quedan; k++) {
+        quedan = false;
+        for (int c = 0; c < RX * RY; c++)
+          if (k < cel.get(c).size()) {
+            cand.add(cel.get(c).get(k));
+            celda.add(c);
+            quedan = true;
+          }
+      }
+    }
+    boolean[] conMarca = new boolean[RX * RY];
     int intentos = 0;
-    for (int pasada = 0; pasada < 2; pasada++) for (Marca m : mapa) {
-      if ((pasada == 0) != m.fija) continue; // primero las confirmadas
-      if (intentos >= MAX_INTENTOS) break;
+    for (int i = 0; i < cand.size() && intentos < MAX_INTENTOS; i++) {
+      Marca m = cand.get(i);
       if (!proyectar(Tcp, m.x, m.z, p)) continue;
-      double mg = 0.02 * nw[0];
-      if (p[0] < mg || p[1] < mg || p[0] > nw[0] - mg || p[1] > nh[0] - mg) continue;
-      double f = escalaLocal(Tcp, m.x, m.z) * m.s; // píxeles por muestra del parche
-      if (f < 0.35) continue; // demasiado chica a esta distancia
+      double f = escalaLocal(Tcp, m.x, m.z) * m.s;
       if (m.fija) esperadas++;
       m.intentos++;
       m.intentada = true;
       intentos++;
       if (buscar(m, Tcp, f, radioPx)) {
         m.medida = true;
+        int c = Math.min(RX - 1, (int) (m.mu * RX / nw[0])) + RX * Math.min(RY - 1, (int) (m.mv * RY / nh[0]));
+        if (c >= 0 && c < RX * RY) conMarca[c] = true;
         if (m.fija) {
           mx[nm] = m.x;
           mz[nm] = m.z;
@@ -245,6 +277,9 @@ public final class RastreoMarcas {
         }
       }
     }
+    int cc = 0;
+    for (boolean b : conMarca) if (b) cc++;
+    cobertura = cc / (double) (RX * RY);
     double[] res = null;
     if (nm >= 4) {
       boolean[] in = new boolean[nm];
@@ -519,8 +554,8 @@ public final class RastreoMarcas {
         p[0] = -1;
         p[1] = -1;
       }
-      r[i++] = m.medida ? m.mu : p[0];
-      r[i++] = m.medida ? m.mv : p[1];
+      r[i++] = p[0];
+      r[i++] = p[1];
       r[i++] = m.medida ? 2 : m.intentada ? 1 : 0;
       r[i++] = m.fija ? 1 : 0;
     }

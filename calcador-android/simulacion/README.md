@@ -56,3 +56,14 @@ Reproducir una grabación con el mismo código de rastreo:
 Saca métricas (de dónde salió la pose, marcas, residuos, tiempo, diferencia con el celular), `serie.csv`
 y PNGs con la hoja (azul) y las marcas (verde encontrada, rojo buscada sin encontrar).
 `GRABAR=sim.zip java -cp bin PruebaHoja3D ...` genera una grabación simulada con el mismo formato.
+
+## v4.6: primera grabación real (Galaxy Z Fold, 32 s, hoja ya colocada, solo marcas)
+
+`Reproducir` ahora arranca del estado grabado si la hoja ya estaba colocada y salta los cuadros repetidos.
+
+| Hallazgo | Cambio | Resultado en la grabación |
+| --- | --- | --- |
+| La app rastreaba 2 veces cada cuadro de cámara (pantalla 60 Hz, cámara 30 Hz) | si no hay cuadro nuevo se repite el dibujo | la mitad de trabajo, mismo resultado |
+| Tamaño de hoja 27% grande (30.3 x 41.8 cm) porque nunca se vieron las orillas | tamaño real con las marcas contra los metros de ARCore | 24.2 x 33.4 cm; escala marcas/ARCore de 1.28 a 0.98–1.00 |
+| Marcas buscadas en orden del mapa (amontonadas) | se reparten por una rejilla 4x3 de la imagen | neutro aquí y en el simulador |
+| Temblor del punto que se mira (lejos, 12–28 cm) | (por lo anterior) | p90 1.85 a 1.44 mm; de cerca 0.04 mm |

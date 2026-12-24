@@ -136,6 +136,10 @@ class Render(private val act: MainActivity, private val est: Estado) :
   private var semilla: DoubleArray? = null
   private var candidato: DoubleArray? = null
   private var cuadroN = 0L
+  /** Cuadros de cámara nuevos (la pantalla va a 60 Hz y la cámara a 30). */
+  private var nCam = 0L
+  private var tsCamara = 0L
+  private var dibujoAnt = false
 
   private val session: Session?
     get() = act.sesion.session
@@ -251,6 +255,32 @@ class Render(private val act: MainActivity, private val est: Estado) :
       }
     }
 
+    // mismo cuadro de cámara que la vez pasada: se vuelve a dibujar igual, sin repetir el rastreo
+    // (antes todo se calculaba dos veces por cuadro de cámara: el doble de trabajo para nada)
+    val ts = frame.timestamp
+    if (ts != 0L && ts == tsCamara) {
+      fondo.updateDisplayGeometry(frame)
+      fondo.drawBackground(render)
+      if (est.verSuperficie && hayProyeccion && frame.camera.trackingState == TrackingState.TRACKING) {
+        planos.drawPlanes(
+          render,
+          session.getAllTrackables(Plane::class.java),
+          frame.camera.displayOrientedPose,
+          proj
+        )
+      }
+      if (dibujoAnt && texturaLista) {
+        est.matrizLocal(local)
+        Matrix.multiplyMM(model, 0, anchorM, 0, local, 0)
+        Matrix.multiplyMM(mv, 0, view, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, proj, 0, mv, 0)
+        dibujarImagen(render, mvp, est.opacidad)
+      }
+      return
+    }
+    tsCamara = ts
+    nCam++
+
     val camera = frame.camera
     val rastrea = camera.trackingState == TrackingState.TRACKING
 
@@ -317,7 +347,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     if (a != null) {
       val pAncla = pose12(a.pose)
       val anclaOk = a.trackingState == TrackingState.TRACKING
-      if (hoja && rastrea && anclaOk && cuadroN % 30 == 0L) {
+      if (hoja && rastrea && anclaOk && nCam % 30 == 0L) {
         val f = ha.revisarEscala(pAncla, pFis)
         if (f != 1.0) {
           est.escalar(f.toFloat())
@@ -371,7 +401,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
         if (predM != null && marcas.total() > 0) poseMarcas = marcas.seguir(predM, radio)
         if (poseMarcas == null && propagada != null && marcas.total() > 0)
           poseMarcas = marcas.seguir(propagada, radio * 1.5)
-        if (poseMarcas == null && edadM >= 3 && cuadroN % 3 == 0L) {
+        if (poseMarcas == null && edadM >= 3 && nCam % 3 == 0L) {
           // perdida de verdad (se tapó todo o ARCore brincó): relocalizar con el mapa de marcas
           val base = ar ?: propagada ?: poseIner
           if (base != null) poseMarcas = marcas.reubicar(base, 0.12)
@@ -385,6 +415,8 @@ class Render(private val act: MainActivity, private val est: Estado) :
             // si ARCore quedó lejos (brincó o se perdió) se corrige de golpe; si no, a medias
             val lejos = ar != null && Geo.distancia(ar, poseMarcas) > 0.01
             ha.corregirMundo(poseMarcas, pFis, pAncla, if (lejos) 1.0 else 0.5)
+            // tamaño real de la hoja con las marcas contra los metros de ARCore
+            if (hoja && !lejos && marcas.usadas >= 12) ha.escalaConMarcas(poseMarcas, pFis)
             pHoja = Geo.componer(pAncla, ha.corr)
             ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis))
           }
@@ -431,7 +463,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       if (pose != null && hayImagen && hayIntr) {
         marcas.confirmar(pose)
         val confiable = poseMarcas != null || ha.buenos >= 3 || (!hoja && ar != null)
-        if (confiable && cuadroN % 2 == 0L && marcas.usadas < 20)
+        if (confiable && nCam % 2 == 0L && marcas.usadas < 20)
           marcas.agregar(pose, if (hoja) ha.W else Double.NaN, if (hoja) ha.H else Double.NaN, 6)
       }
 
@@ -467,6 +499,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
       dibujarImagen(render, mvp, est.opacidad)
     }
 
+    dibujoAnt = dibujar
     if (grabando) registrar(frame, camera, rastrea, pFis, rDev, a != null, hayImagen)
     avisar(camera, a, dibujar)
   }
@@ -659,7 +692,7 @@ class Render(private val act: MainActivity, private val est: Estado) :
     val t = toqueVista ?: run { buscar = 0; return }
     if (!rastrea) {
       // sin ARCore no se puede anclar todavía: se espera sin gastar intentos (con límite)
-      if (cuadroN % 4 == 0L) buscar--
+      if (nCam % 4 == 0L) buscar--
       if (buscar <= 0) act.aviso("Mueve un poco el celular para que arranque la AR y vuelve a tocar la hoja.")
       return
     }

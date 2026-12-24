@@ -31,6 +31,7 @@ import javax.imageio.ImageIO;
  * marcas encontradas (verde) y las buscadas que no se encontraron (rojo).
  */
 public class Reproducir {
+  static boolean COBERTURA = Boolean.getBoolean("cobertura");
   public static void main(String[] a) throws Exception {
     File zipF = new File(a[0]);
     File out = new File(a[1]);
@@ -64,9 +65,14 @@ public class Reproducir {
     double sumUsadas = 0, sumRms = 0, sumMs = 0;
     int nRms = 0;
     List<Double> difT = new ArrayList<>(), difR = new ArrayList<>();
-    StringBuilder serie = new StringBuilder("cuadro,fuente,orillas,marcas_usadas,marcas_conf,rms,ms,dif_mm,dif_grados\n");
+    StringBuilder serie = new StringBuilder("cuadro,fuente,orillas,marcas_usadas,marcas_conf,rms,ms,dif_mm,dif_grados,p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11\n");
+    long tsAnt = Long.MIN_VALUE;
+    boolean iniciado = false;
     for (String[] f : filas) {
       long n = Long.parseLong(f[col.get("cuadro")]);
+      long ts = Long.parseLong(f[col.get("ts")]);
+      if (ts == tsAnt) continue; // la pantalla va a 60 Hz y la cámara a 30: mismo cuadro de cámara
+      tsAnt = ts;
       boolean img = f[col.get("img")].equals("1");
       byte[] y = null;
       int w = Integer.parseInt(f[col.get("w")]), h = Integer.parseInt(f[col.get("h")]);
@@ -89,6 +95,11 @@ public class Reproducir {
         // cuadro sin imagen (la app guarda 1 de cada 2): solo datos; se salta y el siguiente usa el
         // giro acumulado desde el último cuadro procesado
         continue;
+      }
+      if (!iniciado && y != null && e.ancla == null && f[col.get("ancla")].equals("1") && arr(f, col, "pose0", 12) != null) {
+        // la grabación empezó con la hoja ya colocada: se arranca del estado que tenía la app
+        e.iniciarDesde(f, col, y, w, h);
+        iniciado = true;
       }
       e.cuadro(n, f, col, y, w, h, eventos);
       if (e.pose != null) conPose++;
@@ -114,7 +125,9 @@ public class Reproducir {
         difT.add(dT);
         difR.add(dR);
       }
-      serie.append(String.format(java.util.Locale.US, "%d,%s,%d,%d,%d,%.2f,%.1f,%.2f,%.3f%n", n, e.fuente, e.ha.buenos, e.marcas.usadas, e.marcas.confirmadas(), e.marcas.rms, e.ms, dT, dR));
+      serie.append(String.format(java.util.Locale.US, "%d,%s,%d,%d,%d,%.2f,%.1f,%.2f,%.3f", n, e.fuente, e.ha.buenos, e.marcas.usadas, e.marcas.confirmadas(), e.marcas.rms, e.ms, dT, dR));
+      for (int k = 0; k < 12; k++) serie.append(e.pose == null ? ",nan" : String.format(java.util.Locale.US, ",%.6f", e.pose[k]));
+      serie.append('\n');
       if (y != null && (n % cada == 0)) pintar(y, w, h, e, new File(out, String.format("r%06d.png", n)));
     }
     java.nio.file.Files.write(new File(out, "serie.csv").toPath(), serie.toString().getBytes(StandardCharsets.UTF_8));
@@ -122,6 +135,7 @@ public class Reproducir {
     System.out.printf("con imagen %d/%d | con pose %d (oculto %d) | fuente: marcas %d, orillas %d, cerca %d, arcore %d%n", conImg, N, conPose, oculto, nMarcas, nOrillas, nCerca, nArcore);
     if (nRms > 0) System.out.printf("marcas: usadas en promedio %.1f, residuo medio %.2f px, mapa final %d (confirmadas %d), reubicaciones %d%n", sumUsadas / nRms, sumRms / nRms, e.marcas.total(), e.marcas.confirmadas(), e.marcas.reubicaciones);
     System.out.printf("tiempo de rastreo (escritorio): %.1f ms por cuadro%n", sumMs / Math.max(1, N));
+    System.out.printf("hoja al final: %.1f x %.1f cm%n", e.ha.W * 100, e.ha.H * 100);
     if (!difT.isEmpty()) System.out.printf("diferencia con lo que calculó el celular: mediana %.2f mm / %.3f°, p95 %.2f mm%n", med(difT, 0.5), med(difR, 0.5), med(difT, 0.95));
   }
 
@@ -136,7 +150,10 @@ public class Reproducir {
     String fuente = "-";
     double ms, fx, fy, cx, cy;
 
+    long nc = 0; // cuadros de cámara procesados (la app ya no cuenta los repetidos de pantalla)
+
     void cuadro(long n, String[] f, Map<String, Integer> col, byte[] y, int w, int h, Map<Long, String[]> ev) {
+      nc++;
       long t0 = System.nanoTime();
       boolean rastrea = f[col.get("rastrea")].equals("1");
       double fx = num(f, col, "fx"), fy = num(f, col, "fy"), cx = num(f, col, "cx"), cy = num(f, col, "cy");
@@ -164,7 +181,7 @@ public class Reproducir {
       }
       double[] pAncla = arr(f, col, "pancla0", 12);
       if (pAncla == null) pAncla = ancla;
-      if (hoja && rastrea && n % 30 == 0) {
+      if (hoja && rastrea && nc % 30 == 0) {
         double fe = ha.revisarEscala(pAncla, pFis);
         if (fe != 1) {
           marcas.escalar(fe);
@@ -201,7 +218,7 @@ public class Reproducir {
         double[] predM = pb != null ? pb : ar != null ? ar : propagada;
         if (predM != null && marcas.total() > 0) pm = marcas.seguir(predM, radio);
         if (pm == null && propagada != null && marcas.total() > 0) pm = marcas.seguir(propagada, radio * 1.5);
-        if (pm == null && edadM >= 3 && n % 3 == 0) {
+        if (pm == null && edadM >= 3 && nc % 3 == 0) {
           double[] base = ar != null ? ar : propagada != null ? propagada : poseIner;
           if (base != null) pm = marcas.reubicar(base, 0.12);
         }
@@ -213,6 +230,7 @@ public class Reproducir {
           if (rastrea) {
             boolean lejos = ar != null && Geo.distancia(ar, pm) > 0.01;
             ha.corregirMundo(pm, pFis, pAncla, lejos ? 1.0 : 0.5);
+            if (hoja && !lejos && pm == ultM && marcas.usadas >= 12) ha.escalaConMarcas(pm, pFis);
             pHoja = Geo.componer(pAncla, ha.corr);
             ar = Geo.glAVision(Geo.componer(Geo.inversa(pHoja), pFis));
           }
@@ -232,9 +250,24 @@ public class Reproducir {
       if (pose != null && y != null) {
         marcas.confirmar(pose);
         boolean confiable = pm != null || ha.buenos >= 3 || (!hoja && ar != null);
-        if (confiable && n % 2 == 0 && marcas.usadas < 20) marcas.agregar(pose, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
+        if (confiable && nc % 2 == 0 && (marcas.usadas < 20 || (COBERTURA && marcas.cobertura < 0.5))) marcas.agregar(pose, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 6);
       }
       ms = (System.nanoTime() - t0) / 1e6;
+    }
+
+    void iniciarDesde(String[] f, Map<String, Integer> col, byte[] y, int w, int h) {
+      ancla = arr(f, col, "pancla0", 12);
+      hoja = f[col.get("hoja")].equals("1");
+      ha.W = num(f, col, "W");
+      ha.H = num(f, col, "H");
+      double[] c = arr(f, col, "corr0", 12);
+      if (c != null) ha.corr = c;
+      double[] p = arr(f, col, "pose0", 12);
+      marcas.reiniciar();
+      marcas.imagen(y, w, h, w, num(f, col, "fx"), num(f, col, "fy"), num(f, col, "cx"), num(f, col, "cy"));
+      marcas.agregar(p, hoja ? ha.W : Double.NaN, hoja ? ha.H : Double.NaN, 30);
+      cerca.fijarPose(p);
+      System.out.printf("  arranca con la hoja ya colocada: %.1f x %.1f cm, %d marcas nuevas%n", ha.W * 100, ha.H * 100, marcas.total());
     }
 
     void colocar(String[] e, String[] f, Map<String, Integer> col, byte[] y, int w, int h, double fx, double fy, double cx, double cy, double[] pFis) {

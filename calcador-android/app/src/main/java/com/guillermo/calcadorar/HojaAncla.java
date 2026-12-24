@@ -39,6 +39,7 @@ public final class HojaAncla {
   public void reiniciar() {
     corr = identidad();
     escala.reiniciar();
+    ultEscala = null;
     buenos = 0;
     ultimoQuad = null;
     sinOrillas = 0;
@@ -184,6 +185,23 @@ public final class HojaAncla {
    * Corrige dónde está la hoja en el mundo de ARCore con una pose medida por otra vía (las marcas):
    * así ARCore sigue alineado si luego se pierden las marcas.
    */
+  private double[] ultEscala;
+
+  /**
+   * Tamaño real con las marcas: cuánto se movió la cámara según el mapa de marcas contra los metros
+   * de ARCore. Sin esto, si solo se vieron marcas (sin orillas), el tamaño queda con el error de la
+   * colocación (en la prueba real: 27% grande) y al taparse las marcas ARCore movía el dibujo de más.
+   */
+  public void escalaConMarcas(double[] tpc, double[] pFis) {
+    if (pFis == null || !Double.isFinite(W)) return;
+    double[] cm = {pFis[9], pFis[10], pFis[11]};
+    if (ultEscala != null && RastreoCercano.len(RastreoCercano.sub(cm, ultEscala)) < 0.015) return;
+    ultEscala = cm;
+    double[] tws = Geo.componer(Geo.glAVision(pFis), Geo.inversa(tpc));
+    double[] cam1 = {tpc[9] / W, tpc[10] / W, tpc[11] / W};
+    escala.agregar(cm, cam1, Geo.rot(tws));
+  }
+
   public void corregirMundo(double[] tpc, double[] pFis, double[] pAncla, double beta) {
     if (pFis == null || pAncla == null) return;
     double[] tws = Geo.componer(Geo.glAVision(pFis), Geo.inversa(tpc));

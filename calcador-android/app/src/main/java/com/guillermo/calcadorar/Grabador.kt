@@ -36,11 +36,11 @@ import java.util.zip.ZipOutputStream
 class Grabador(private val ctx: Context) {
   companion object {
     /** Tope de tamaño (para que se pueda mandar) y de duración. */
-    const val MAX_BYTES = 24L * 1024 * 1024
-    const val MAX_SEG = 45
-    private const val CALIDAD = 82
+    const val MAX_BYTES = 40L * 1024 * 1024
+    const val MAX_SEG = 60
+    private const val CALIDAD = 78
     /** Imagen en 1 de cada N cuadros (los datos de ARCore y giroscopio van en todos). */
-    private const val CADA_IMAGEN = 2
+    private const val CADA_IMAGEN = 1
     val CABECERA =
       "cuadro,img,ts,rastrea,razon,fx,fy,cx,cy,w,h," +
         (0 until 12).joinToString(",") { "pfis$it" } + "," +
