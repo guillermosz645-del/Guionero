@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Control Gestos</string>
+    <string name="descripcion">Mueve un cursor con tus ojos o tu mano y toca la pantalla cuando juntas los dedos. No lee la pantalla ni usa internet.</string>
+</resources>

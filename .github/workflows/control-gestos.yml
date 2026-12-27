@@ -1,0 +1,36 @@
+name: Control Gestos APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [control-gestos]
+    paths: ['control-gestos/**', '.github/workflows/control-gestos.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: control-gestos } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Guardar la misma firma entre versiones
+        uses: actions/cache@v4
+        with: { path: ~/.android/debug.keystore, key: control-gestos-firma }
+      - name: Bajar modelos de MediaPipe
+        run: |
+          B=https://storage.googleapis.com/mediapipe-models
+          mkdir -p app/src/main/assets
+          curl -fL -o app/src/main/assets/hand_landmarker.task $B/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+          curl -fL -o app/src/main/assets/face_landmarker.task $B/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+      - run: gradle --no-daemon assembleDebug
+      - name: Comprobar que no pide internet
+        run: |
+          A=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort -V | tail -1)
+          $A dump permissions app/build/outputs/apk/debug/app-debug.apk | tee permisos.txt
+          grep -q CAMERA permisos.txt
+          ! grep -E 'permission.(INTERNET|ACCESS_NETWORK_STATE)' permisos.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: control-gestos, path: control-gestos/app/build/outputs/apk/debug/app-debug.apk }
