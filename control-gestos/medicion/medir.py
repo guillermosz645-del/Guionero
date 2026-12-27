@@ -1,5 +1,7 @@
 # Compara metodos con MPIIFaceGaze (uso no comercial). Solo imprime promedios: no guarda imagenes ni datos de personas.
-import zipfile,io,sys,collections,random,numpy as np,cv2,onnxruntime as ort,mediapipe as mp,scipy.io
+import sys,unittest.mock
+sys.modules["MNN"]=unittest.mock.MagicMock()
+import zipfile,io,collections,random,numpy as np,cv2,onnxruntime as ort,mediapipe as mp,scipy.io
 from gazefollower.face_alignment import MediaPipeFaceAlignment
 from gazefollower.misc import clip_patch
 from sklearn.svm import SVR
