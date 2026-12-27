@@ -34,3 +34,23 @@ jobs:
           ! grep -E 'permission.(INTERNET|ACCESS_NETWORK_STATE)' permisos.txt
       - uses: actions/upload-artifact@v4
         with: { name: control-gestos, path: control-gestos/app/build/outputs/apk/debug/app-debug.apk }
+  prueba:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: control-gestos, path: control-gestos/apk }
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          working-directory: control-gestos
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-front emulated
+          script: bash prueba.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: prueba, path: control-gestos/prueba }

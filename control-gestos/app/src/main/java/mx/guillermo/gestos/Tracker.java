@@ -67,7 +67,7 @@ final class Tracker implements LifecycleOwner {
     @NonNull @Override public Lifecycle getLifecycle() { return life; }
 
     void start() {
-        life.setCurrentState(Lifecycle.State.RESUMED);
+        life.handleLifecycleEvent(Lifecycle.Event.ON_RESUME);
         worker.execute(() -> {
             try {
                 if (useFace) faces = FaceLandmarker.createFromOptions(ctx, FaceLandmarker.FaceLandmarkerOptions.builder()
@@ -149,7 +149,7 @@ final class Tracker implements LifecycleOwner {
         if (closed) return;
         closed = true;
         if (provider != null && analysis != null) provider.unbind(analysis);
-        life.setCurrentState(Lifecycle.State.DESTROYED);
+        life.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY);
         worker.execute(() -> { if (faces != null) faces.close(); if (hands != null) hands.close(); });
         worker.shutdown();
     }

@@ -1,0 +1,31 @@
+#!/bin/bash
+# Prueba de humo en emulador: abre la app, prende el control y revisa que no truene.
+mkdir -p prueba; P=mx.guillermo.gestos
+adb install -r apk/app-debug.apk
+adb shell pm grant $P android.permission.CAMERA
+adb shell pm grant $P android.permission.POST_NOTIFICATIONS
+adb logcat -c
+adb shell am start -W -n $P/.MainActivity; sleep 4
+adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml prueba/u.xml
+at() { python3 - "$1" <<'PY'
+import re,sys
+t=open('prueba/u.xml',encoding='utf8').read()
+m=re.search(r'text="[^"]*'+sys.argv[1]+r'[^"]*"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',t)
+a=list(map(int,m.groups())); print((a[0]+a[2])//2,(a[1]+a[3])//2)
+PY
+}
+MODO=$(at 'Cursor con'); INI=$(at 'Iniciar'); CAL=$(at 'Calibrar ojos')
+shot() { adb exec-out screencap -p > prueba/$1.png; }
+shot 1-inicio
+adb shell settings put secure enabled_accessibility_services $P/$P.ControlService
+adb shell settings put secure accessibility_enabled 1; sleep 4
+adb shell input tap $MODO; sleep 1
+adb shell input tap $INI; sleep 12; shot 2-control
+adb shell dumpsys activity services $P | grep -E 'ControlService|isForeground' | tee prueba/servicio.txt
+adb shell input keyevent HOME; sleep 6; shot 3-segundo-plano
+adb shell dumpsys media.camera | grep -iE 'Client package|Device .* is open' | tee prueba/camara.txt
+adb shell am start -n $P/.MainActivity; sleep 3
+adb shell input tap $CAL; sleep 10; shot 4-calibrar
+adb logcat -d > prueba/logcat.txt
+grep -E 'FATAL EXCEPTION|Gestos  *:|E Gestos' -A12 prueba/logcat.txt | tee prueba/errores.txt
+! grep -q 'FATAL EXCEPTION' prueba/logcat.txt
