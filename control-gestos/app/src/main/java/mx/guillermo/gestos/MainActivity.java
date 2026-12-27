@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
         cal = button(() -> { if (camera()) startActivity(new Intent(this, CalibrationActivity.class)); else toast("Primero da permiso de camara"); });
         run = button(this::toggle);
         text("Gestos con la mano\n"
-                + "• Pulgar con indice: clic\n"
+                + "• Con ojos: mira la zona y mueve la mano para afinar el cursor\n• Pulgar con indice: clic\n"
                 + "• Igual, sin soltar: mantener presionado\n"
                 + "• Igual, moviendo la mano: deslizar\n"
                 + "• Pulgar con medio: atras\n"
@@ -78,7 +78,7 @@ public final class MainActivity extends Activity {
         acc.setText(s != null ? "2. Accesibilidad: activa" : "2. Activar en Accesibilidad");
         mode.setText("Cursor con: " + (prefs.eyes() ? "ojos" : "mano") + " (cambiar)");
         which.setText("Camara frontal " + (prefs.camera() + 1) + " (cambiar)");
-        cal.setText(m == null ? "3. Calibrar ojos" : "3. Ojos calibrados, error " + Math.round((m.errX + m.errY) * 50) + "% (repetir)");
+        cal.setText(m == null ? "3. Calibrar ojos" : String.format(java.util.Locale.ROOT, "3. Ojos calibrados, error %.1f cm (repetir)", m.errCm));
         run.setText(s != null && s.running() ? "Detener" : "4. Iniciar");
     }
 

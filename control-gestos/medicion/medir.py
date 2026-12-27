@@ -70,7 +70,7 @@ for l in(.003,.01,.03):
         add(f'XV rbf{g}',[('XV','r',g,1)],l); add(f'XVOC rbf{g}',[('XVOC','r',g,1)],l); add(f'XOC rbf{g}',[('XOC','r',g,1)],l); add(f'OC rbf{g}',[('OC','r',g,1)],l)
         add(f'XVOC lin+rbf{g}',[('XVOC','l',0,1),('XVOC','r',g,1)],l); add(f'XV lin+rbf{g}',[('XV','l',0,1),('XV','r',g,1)],l)
 reg('v1 ridge',lambda d,Y:ridge(d[1][0],Y,d[1][1],.003)); 
-reg('promedio de 2',lambda d,Y:(M['XVOC lin l0.003'](d,Y)+M['XVOC rbf0.3 l0.01'](d,Y))/2)
+reg('promedio de 2',lambda d,Y:(M['X+V+O+C lin l0.003'](d,Y)+M['XVOC rbf0.3 l0.01'](d,Y))/2)
 for n in(25,100):
     E=collections.defaultdict(list)
     for g in G:

@@ -39,7 +39,8 @@ final class Tracker implements LifecycleOwner {
     static final class Frame {
         long t; float w, h;
         boolean face;
-        double[] gaze;   // null si no hay cara o parpadeas
+        double closeness; // que tan cerca esta la cara
+        double[][] gaze; // null si no hay cara o parpadeas
         float[][] hand;  // null si no hay mano
     }
     interface Listener { void onFrame(Frame f); void onError(String msg); }
@@ -56,6 +57,7 @@ final class Tracker implements LifecycleOwner {
     private ImageAnalysis analysis;
     private FaceLandmarker faces;
     private HandLandmarker hands;
+    private GazeNet net;
     private long lastT;
     private volatile boolean closed;
 
@@ -77,7 +79,8 @@ final class Tracker implements LifecycleOwner {
                         .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
                         .setRunningMode(RunningMode.VIDEO).setNumHands(1)
                         .setMinHandDetectionConfidence(0.6f).setMinTrackingConfidence(0.6f).build());
-            } catch (RuntimeException e) { fail("No cargo el modelo", e); }
+                if (useFace) net = new GazeNet(ctx);
+            } catch (Exception e) { fail("No cargo el modelo", e); }
         });
         ListenableFuture<ProcessCameraProvider> f = ProcessCameraProvider.getInstance(ctx);
         f.addListener(() -> {
@@ -108,28 +111,34 @@ final class Tracker implements LifecycleOwner {
     void updateRotation() { if (analysis != null) analysis.setTargetRotation(display.getRotation()); }
 
     private void analyze(ImageProxy img) {
+        long now = android.os.SystemClock.uptimeMillis();
         Bitmap b;
         try (ImageProxy i = img) {
             if (closed) return;
             Bitmap raw = i.toBitmap();
             Matrix m = new Matrix();
             m.postRotate(i.getImageInfo().getRotationDegrees());
-            m.postScale(-1, 1); // espejo: tu derecha es la derecha de la pantalla
             b = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), m, false);
         }
         try {
             MPImage mp = new BitmapImageBuilder(b).build();
             Frame f = new Frame();
-            f.t = lastT = Math.max(lastT + 1, android.os.SystemClock.uptimeMillis());
+            f.t = lastT = Math.max(lastT + 1, now);
             f.w = b.getWidth(); f.h = b.getHeight();
             if (faces != null) {
                 float[][] p = points(faces.detectForVideo(mp, f.t).faceLandmarks(), f.w, f.h);
                 f.face = p != null;
-                f.gaze = GazeFeatures.from(p, f.w, f.h);
+                if (p != null) f.closeness = GazeFeatures.closeness(p, f.w);
+                if (p != null && p.length >= 478 && !GazeFeatures.blink(p)) {
+                    double[] d = net.run(b, p);
+                    if (d != null) f.gaze = new double[][]{d, GazeFeatures.summary(p, f.w, f.h), GazeFeatures.eyes(p), GazeFeatures.head(p, f.w, f.h)};
+                }
             }
             if (hands != null) f.hand = points(hands.detectForVideo(mp, f.t).landmarks(), f.w, f.h);
+            // Espejo: tu derecha es la derecha de la pantalla.
+            if (f.hand != null) for (float[] q : f.hand) q[0] = f.w - q[0];
             main.post(() -> { if (!closed) out.onFrame(f); });
-        } catch (RuntimeException e) { fail("Fallo el analisis", e); }
+        } catch (Exception e) { fail("Fallo el analisis", e); }
     }
 
     private static float[][] points(List<List<NormalizedLandmark>> all, float w, float h) {
@@ -150,7 +159,8 @@ final class Tracker implements LifecycleOwner {
         closed = true;
         if (provider != null && analysis != null) provider.unbind(analysis);
         life.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY);
-        worker.execute(() -> { if (faces != null) faces.close(); if (hands != null) hands.close(); });
+        worker.execute(() -> { if (faces != null) faces.close(); if (hands != null) hands.close();
+            try { if (net != null) net.close(); } catch (Exception e) { Log.w("Gestos", e); } });
         worker.shutdown();
     }
 }

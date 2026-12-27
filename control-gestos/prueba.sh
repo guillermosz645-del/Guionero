@@ -4,6 +4,10 @@ mkdir -p prueba; P=mx.guillermo.gestos
 adb install -r apk/app-debug.apk
 adb shell pm grant $P android.permission.CAMERA
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS
+adb install -r apk/app-debug-androidTest.apk
+adb logcat -c
+adb shell am instrument -w $P.test/androidx.test.runner.AndroidJUnitRunner | tee prueba/modelo.txt
+adb logcat -d | grep GestosPrueba | tee -a prueba/modelo.txt
 adb logcat -c
 adb shell am start -W -n $P/.MainActivity; sleep 4
 adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml prueba/u.xml
@@ -28,4 +32,6 @@ adb shell am start -n $P/.MainActivity; sleep 3
 adb shell input tap $CAL; sleep 10; shot 4-calibrar
 adb logcat -d > prueba/logcat.txt
 grep -E 'FATAL EXCEPTION|Gestos  *:|E Gestos' -A12 prueba/logcat.txt | tee prueba/errores.txt
+! grep -q 'FATAL EXCEPTION' prueba/logcat.txt
+grep -q 'OK (1 test)' prueba/modelo.txt || exit 1
 ! grep -q 'FATAL EXCEPTION' prueba/logcat.txt

@@ -20,6 +20,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Toast;
 import java.util.ArrayDeque;
+import mx.guillermo.gestos.core.GazeCursor;
 import mx.guillermo.gestos.core.GazeModel;
 import mx.guillermo.gestos.core.OneEuro;
 import mx.guillermo.gestos.core.PinchEngine;
@@ -37,6 +38,8 @@ public final class ControlService extends AccessibilityService implements Tracke
     private Tracker tracker;
     private PinchEngine pinch;
     private GazeModel model;
+    private GazeCursor cursor;
+    private double[] cm;
     private boolean eyes;
     private OneEuro fx, fy;
     private Rect screen;
@@ -105,8 +108,9 @@ public final class ControlService extends AccessibilityService implements Tracke
         screen = prefs.screen();
         eyes = prefs.eyes();
         model = prefs.model();
-        fx = eyes ? new OneEuro(0.5, 1.5) : new OneEuro(1.2, 4);
-        fy = eyes ? new OneEuro(0.5, 1.5) : new OneEuro(1.2, 4);
+        cm = prefs.perCm();
+        cursor = model == null ? null : new GazeCursor(screen.width() / cm[0], screen.height() / cm[1], model.errCm);
+        fx = new OneEuro(1.2, 4); fy = new OneEuro(1.2, 4);
         x = screen.width() / 2f; y = screen.height() / 2f;
         history.clear(); times.clear();
     }
@@ -118,9 +122,9 @@ public final class ControlService extends AccessibilityService implements Tracke
 
     private float clamp(double v, int max) { return (float) Math.max(2, Math.min(max - 3, v)); }
 
-    private void move(double nx, double ny, long t) {
-        x = clamp(fx.filter(nx, t) * screen.width(), screen.width());
-        y = clamp(fy.filter(ny, t) * screen.height(), screen.height());
+    private void move(double px, double py, long t) {
+        x = clamp(px, screen.width());
+        y = clamp(py, screen.height());
         history.add(new float[]{x, y}); times.add(t);
         while (times.size() > 1 && t - times.peek() > LOOK_BACK) { times.poll(); history.poll(); }
     }
@@ -132,11 +136,22 @@ public final class ControlService extends AccessibilityService implements Tracke
             if (eyes) {
                 if (model == null) note = "Falta calibrar esta pantalla";
                 else if (!f.face) note = "No veo tu cara";
-                else if (f.gaze != null) { double[] o = model.predict(f.gaze); move(o[0], o[1], f.t); }
+                else {
+                    if (f.gaze != null) {
+                        double[] o = model.predict(f.gaze);
+                        cursor.gaze(o[0] * screen.width() / cm[0], o[1] * screen.height() / cm[1], f.t);
+                    }
+                    if (f.hand == null) cursor.hand(Double.NaN, 0, f.t);
+                    else {
+                        double p = PinchEngine.palm(f.hand);
+                        cursor.hand((f.hand[5][0] + f.hand[9][0]) / 2 / p, (f.hand[5][1] + f.hand[9][1]) / 2 / p, f.t);
+                    }
+                    move(cursor.x() * cm[0], cursor.y() * cm[1], f.t);
+                }
             } else if (f.hand != null) {
                 // La zona central de la camara cubre toda la pantalla.
                 double hx = (f.hand[5][0] + f.hand[9][0]) / 2 / f.w, hy = (f.hand[5][1] + f.hand[9][1]) / 2 / f.h;
-                move((hx - 0.25) / 0.5, (hy - 0.25) / 0.5, f.t);
+                move(fx.filter((hx - 0.25) / 0.5, f.t) * screen.width(), fy.filter((hy - 0.25) / 0.5, f.t) * screen.height(), f.t);
             } else note = "No veo tu mano";
         }
         boolean ready = !eyes || model != null;
@@ -154,7 +169,10 @@ public final class ControlService extends AccessibilityService implements Tracke
         float[] a = history.isEmpty() ? new float[]{x, y} : history.peek();
         ax = a[0]; ay = a[1];
     }
-    @Override public void tap() { press(60); }
+    @Override public void tap() {
+        press(60);
+        if (eyes && cursor != null) cursor.clicked(ax / cm[0], ay / cm[1]);
+    }
     @Override public void longPress() { press(700); }
     @Override public void back() { performGlobalAction(GLOBAL_ACTION_BACK); }
     @Override public void home() { performGlobalAction(GLOBAL_ACTION_HOME); }

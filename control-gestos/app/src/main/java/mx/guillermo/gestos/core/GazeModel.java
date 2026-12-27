@@ -1,98 +1,148 @@
 package mx.guillermo.gestos.core;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.List;
 
-/** Aprende de la calibracion a pasar de rasgos de los ojos a un punto de la pantalla (0 a 1). */
+/**
+ * Calibracion personal: aprende de tus muestras a pasar de rasgos a un punto de la pantalla (0 a 1).
+ * Es una regresion con nucleo (lineal mas gaussiano). Cada bloque de rasgos pesa igual.
+ */
 public final class GazeModel {
     public static final class Sample {
-        public final double[] f; public final double x, y; public final int point;
-        public Sample(double[] f, double x, double y, int point) { this.f = f; this.x = x; this.y = y; this.point = point; }
+        public final double[][] f; public final double x, y; public final int part;
+        /** part: tramo de la calibracion; sirve para probar con tramos que no se usaron. */
+        public Sample(double[][] f, double x, double y, int part) { this.f = f; this.x = x; this.y = y; this.part = part; }
     }
 
-    private final double[] mean, sd, wx, wy;
-    /** Error medio esperado {horizontal, vertical}, como fraccion de la pantalla. */
-    public final double errX, errY;
+    static final double LIN = 1, RBF = 1, GAMMA = 0.3;
+    private static final double[] LAMBDAS = {0.003, 0.01, 0.03, 0.1, 0.3};
+    private static final int VERSION = 2;
 
-    private GazeModel(double[] mean, double[] sd, double[] wx, double[] wy, double errX, double errY) {
-        this.mean = mean; this.sd = sd; this.wx = wx; this.wy = wy; this.errX = errX; this.errY = errY;
+    private final int[] dims;
+    private final double[] mean, scale, bias;
+    private final double[][] a, w; // muestras normalizadas y sus pesos [n][2]
+    /** Error medido en puntos que no se usaron para aprender, en cm. */
+    public final double errCm;
+
+    private GazeModel(int[] dims, double[] mean, double[] scale, double[] bias, double[][] a, double[][] w, double errCm) {
+        this.dims = dims; this.mean = mean; this.scale = scale; this.bias = bias; this.a = a; this.w = w; this.errCm = errCm;
     }
 
-    private static GazeModel solve(List<Sample> all, int skip, double lambda) {
-        int n = all.get(0).f.length, c = 0;
-        double[] m = new double[n], s = new double[n];
-        for (Sample q : all) if (q.point != skip) { c++; for (int i = 0; i < n; i++) m[i] += q.f[i]; }
-        for (int i = 0; i < n; i++) m[i] /= c;
-        for (Sample q : all) if (q.point != skip) for (int i = 0; i < n; i++) s[i] += (q.f[i] - m[i]) * (q.f[i] - m[i]);
-        for (int i = 0; i < n; i++) s[i] = Math.sqrt(s[i] / c) + 1e-6;
-        double[][] a = new double[n + 1][n + 3];
-        double[] z = new double[n + 1];
-        for (Sample q : all) if (q.point != skip) {
-            for (int i = 0; i < n; i++) z[i] = (q.f[i] - m[i]) / s[i];
-            z[n] = 1;
-            for (int i = 0; i <= n; i++) {
-                for (int j = 0; j <= n; j++) a[i][j] += z[i] * z[j];
-                a[i][n + 1] += z[i] * q.x;
-                a[i][n + 2] += z[i] * q.y;
-            }
-        }
-        for (int i = 0; i < n; i++) a[i][i] += lambda * c;
-        for (int i = 0; i <= n; i++) {
-            int p = i;
-            for (int r = i + 1; r <= n; r++) if (Math.abs(a[r][i]) > Math.abs(a[p][i])) p = r;
-            double[] t = a[i]; a[i] = a[p]; a[p] = t;
-            for (int r = 0; r <= n; r++) if (r != i) {
-                double k = a[r][i] / a[i][i];
-                for (int j = i; j < n + 3; j++) a[r][j] -= k * a[i][j];
-            }
-        }
-        double[] wx = new double[n + 1], wy = new double[n + 1];
-        for (int i = 0; i <= n; i++) { wx[i] = a[i][n + 1] / a[i][i]; wy[i] = a[i][n + 2] / a[i][i]; }
-        return new GazeModel(m, s, wx, wy, 0, 0);
+    public GazeModel withError(double cm) { return new GazeModel(dims, mean, scale, bias, a, w, cm); }
+
+    private static double kernel(double[] p, double[] q) {
+        double dot = 0, d2 = 0;
+        for (int i = 0; i < p.length; i++) { dot += p[i] * q[i]; double d = p[i] - q[i]; d2 += d * d; }
+        return LIN * dot + RBF * Math.exp(-GAMMA * d2);
     }
 
-    /** Prueba varios ajustes ocultando un punto a la vez y se queda con el que mejor adivina el oculto. */
-    public static GazeModel fit(List<Sample> all, int points) {
-        double best = 1e9, bl = 0.1, bx = 1, by = 1;
-        for (double l : new double[]{0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3}) {
-            double ex = 0, ey = 0; int c = 0;
-            for (int p = 0; p < points; p++) {
-                GazeModel m = solve(all, p, l);
-                for (Sample q : all) if (q.point == p) {
-                    double[] o = m.predict(q.f);
-                    ex += Math.abs(o[0] - q.x); ey += Math.abs(o[1] - q.y); c++;
+    private double[] norm(double[][] f) {
+        double[] z = new double[mean.length];
+        int k = 0;
+        for (double[] b : f) for (double v : b) { z[k] = Math.max(-5 , Math.min(5, (v - mean[k]) * scale[k] * Math.sqrt(b.length))) / Math.sqrt(b.length); k++; }
+        return z;
+    }
+
+    public static GazeModel fit(List<Sample> all) {
+        int[] dims = new int[all.get(0).f.length];
+        int n = all.size(), d = 0;
+        for (int i = 0; i < dims.length; i++) d += dims[i] = all.get(0).f[i].length;
+        double[] mean = new double[d], sc = new double[d];
+        for (Sample s : all) { int k = 0; for (double[] b : s.f) for (double v : b) mean[k++] += v / n; }
+        for (Sample s : all) { int k = 0; for (double[] b : s.f) for (double v : b) { double e = v - mean[k]; sc[k++] += e * e / n; } }
+        int k = 0;
+        for (int b : dims) for (int i = 0; i < b; i++, k++) sc[k] = 1 / ((Math.sqrt(sc[k]) + 1e-6) * Math.sqrt(b));
+        GazeModel m = new GazeModel(dims, mean, sc, new double[2], new double[n][], null, 0);
+        for (int i = 0; i < n; i++) m.a[i] = m.norm(all.get(i).f);
+        double[][] g = new double[n][n];
+        for (int i = 0; i < n; i++) for (int j = 0; j <= i; j++) g[i][j] = g[j][i] = kernel(m.a[i], m.a[j]);
+
+        // Se elige la suavidad que mejor adivina tramos completos que no vio.
+        double best = Double.MAX_VALUE, lambda = 0.03;
+        for (double l : LAMBDAS) {
+            double e = 0;
+            for (int fold = 0; fold < 6; fold++) {
+                int c = 0;
+                int[] in = new int[n];
+                for (int i = 0; i < n; i++) if (all.get(i).part % 6 != fold) in[c++] = i;
+                if (c == n || c < 10) continue;
+                double[] b = new double[2];
+                double[][] w = solve(g, in, c, all, l, b);
+                for (int i = 0; i < n; i++) if (all.get(i).part % 6 == fold) {
+                    double x = b[0], y = b[1];
+                    for (int j = 0; j < c; j++) { x += g[i][in[j]] * w[j][0]; y += g[i][in[j]] * w[j][1]; }
+                    e += Math.hypot(x - all.get(i).x, y - all.get(i).y);
                 }
             }
-            if (ex + ey < best * c) { best = (ex + ey) / c; bl = l; bx = ex / c; by = ey / c; }
+            if (e < best) { best = e; lambda = l; }
         }
-        GazeModel m = solve(all, -1, bl);
-        return new GazeModel(m.mean, m.sd, m.wx, m.wy, bx, by);
+        int[] in = new int[n];
+        for (int i = 0; i < n; i++) in[i] = i;
+        double[][] w = solve(g, in, n, all, lambda, m.bias);
+        return new GazeModel(dims, mean, sc, m.bias, m.a, w, 0);
     }
 
-    public double[] predict(double[] f) {
-        int n = mean.length;
-        double x = wx[n], y = wy[n];
+    /** Resuelve (K + lambda I) w = y con Cholesky. */
+    private static double[][] solve(double[][] g, int[] in, int n, List<Sample> all, double lambda, double[] bias) {
+        bias[0] = bias[1] = 0;
+        for (int i = 0; i < n; i++) { bias[0] += all.get(in[i]).x / n; bias[1] += all.get(in[i]).y / n; }
+        double[][] l = new double[n][n], w = new double[n][2];
         for (int i = 0; i < n; i++) {
-            double z = Math.max(-4, Math.min(4, (f[i] - mean[i]) / sd[i]));
-            x += wx[i] * z; y += wy[i] * z;
+            double[] li = l[i];
+            for (int j = 0; j <= i; j++) {
+                double s = g[in[i]][in[j]] + (i == j ? lambda : 0);
+                double[] lj = l[j];
+                for (int k = 0; k < j; k++) s -= li[k] * lj[k];
+                li[j] = i == j ? Math.sqrt(Math.max(s, 1e-9)) : s / lj[j];
+            }
         }
-        return new double[]{x, y};
+        for (int c = 0; c < 2; c++) {
+            for (int i = 0; i < n; i++) {
+                double s = (c == 0 ? all.get(in[i]).x : all.get(in[i]).y) - bias[c];
+                for (int k = 0; k < i; k++) s -= l[i][k] * w[k][c];
+                w[i][c] = s / l[i][i];
+            }
+            for (int i = n - 1; i >= 0; i--) {
+                double s = w[i][c];
+                for (int k = i + 1; k < n; k++) s -= l[k][i] * w[k][c];
+                w[i][c] = s / l[i][i];
+            }
+        }
+        return w;
     }
 
-    public String save() {
-        StringBuilder b = new StringBuilder().append(mean.length).append(' ').append(errX).append(' ').append(errY);
-        for (double[] v : new double[][]{mean, sd, wx, wy}) for (double d : v) b.append(' ').append(d);
-        return b.toString();
+    public double[] predict(double[][] f) {
+        double[] z = norm(f);
+        double x = bias[0], y = bias[1];
+        for (int i = 0; i < a.length; i++) { double k = kernel(z, a[i]); x += k * w[i][0]; y += k * w[i][1]; }
+        return new double[]{Math.max(-0.3, Math.min(1.3, x)), Math.max(-0.3, Math.min(1.3, y))};
     }
 
-    public static GazeModel load(String t) {
-        if (t == null) return null;
-        try {
-            String[] q = t.split(" ");
-            int n = Integer.parseInt(q[0]), k = 3;
-            if (n != GazeFeatures.N) return null;
-            double[][] v = {new double[n], new double[n], new double[n + 1], new double[n + 1]};
-            for (double[] d : v) for (int i = 0; i < d.length; i++) d[i] = Double.parseDouble(q[k++]);
-            return new GazeModel(v[0], v[1], v[2], v[3], Double.parseDouble(q[1]), Double.parseDouble(q[2]));
-        } catch (RuntimeException e) { return null; }
+    public void save(DataOutputStream o) throws IOException {
+        o.writeInt(VERSION); o.writeDouble(errCm); o.writeInt(dims.length);
+        for (int d : dims) o.writeInt(d);
+        for (double v : mean) o.writeDouble(v);
+        for (double v : scale) o.writeDouble(v);
+        for (double v : bias) o.writeDouble(v);
+        o.writeInt(a.length);
+        for (int i = 0; i < a.length; i++) { for (double v : a[i]) o.writeFloat((float) v); for (double v : w[i]) o.writeDouble(v); }
+    }
+
+    public static GazeModel load(DataInputStream i) throws IOException {
+        if (i.readInt() != VERSION) throw new IOException("version");
+        double err = i.readDouble();
+        int[] dims = new int[i.readInt()];
+        int d = 0;
+        for (int k = 0; k < dims.length; k++) d += dims[k] = i.readInt();
+        double[] mean = new double[d], sc = new double[d], bias = new double[2];
+        for (int k = 0; k < d; k++) mean[k] = i.readDouble();
+        for (int k = 0; k < d; k++) sc[k] = i.readDouble();
+        for (int k = 0; k < 2; k++) bias[k] = i.readDouble();
+        int n = i.readInt();
+        double[][] a = new double[n][d], w = new double[n][2];
+        for (int r = 0; r < n; r++) { for (int k = 0; k < d; k++) a[r][k] = i.readFloat(); w[r][0] = i.readDouble(); w[r][1] = i.readDouble(); }
+        return new GazeModel(dims, mean, sc, bias, a, w, err);
     }
 }

@@ -14,35 +14,50 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Toast;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import mx.guillermo.gestos.core.GazeCursor;
 import mx.guillermo.gestos.core.GazeModel;
-import mx.guillermo.gestos.core.OneEuro;
 
-/** Miras 9 puntos y la app aprende hacia donde ves. Al final puedes probar antes de guardar. */
+/**
+ * Calibracion en tres partes: puntos fijos, un punto que se mueve mientras giras un poco la cabeza,
+ * y cinco puntos de examen que no se usan para aprender. El error que se muestra sale del examen.
+ */
 public final class CalibrationActivity extends Activity implements Tracker.Listener {
-    private static final float[][] DOTS = {{.5f, .5f}, {.08f, .08f}, {.5f, .08f}, {.92f, .08f}, {.92f, .5f},
-            {.92f, .92f}, {.5f, .92f}, {.08f, .92f}, {.08f, .5f}};
-    private static final int PER_DOT = 30;
-    private static final long SETTLE = 1000;
+    private static final float[][] DOTS = {{.5f, .5f}, {.06f, .05f}, {.5f, .05f}, {.94f, .05f}, {.72f, .27f}, {.94f, .5f},
+            {.72f, .73f}, {.94f, .95f}, {.5f, .95f}, {.06f, .95f}, {.28f, .73f}, {.06f, .5f}, {.28f, .27f}};
+    private static final float[][] EXAM = {{.3f, .5f}, {.8f, .15f}, {.7f, .85f}, {.2f, .15f}, {.5f, .3f}};
+    private static final int PER_DOT = 12, MAX = 480;
+    private static final long SETTLE = 900, PURSUIT = 26000;
+    /** Lo que tardan el ojo en seguir el punto y la camara en entregar la imagen. */
+    private static final long LAG = 170;
+    private enum Step { READY, DOTS, PURSUIT, EXAM, FIT, DONE }
 
-    private final List<GazeModel.Sample> samples = new ArrayList<>();
+    private final List<GazeModel.Sample> learn = new ArrayList<>(), exam = new ArrayList<>();
     private Prefs prefs;
     private Tracker tracker;
     private Dots view;
     private LinearLayout buttons;
+    private Button left, right;
+    private Step step;
     private GazeModel model;
-    private OneEuro fx, fy;
+    private GazeCursor cursor;
+    private double[] cm;
     private int dot, got;
-    private long since;
-    private String msg = "";
+    private long since, last;
+    private String msg = "", sub = "";
     private float gx = -1, gy;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = new Prefs(this);
+        cm = prefs.perCm();
         WindowManager.LayoutParams p = getWindow().getAttributes();
         p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        p.screenBrightness = 1; // la pantalla tambien alumbra la cara
         getWindow().setAttributes(p);
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -51,11 +66,11 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
         view = new Dots();
         root.addView(view);
         buttons = new LinearLayout(this);
-        Button save = new Button(this), again = new Button(this);
-        save.setText("Guardar"); again.setText("Repetir");
-        save.setOnClickListener(v -> { prefs.model(model); finish(); });
-        again.setOnClickListener(v -> restart());
-        buttons.addView(again); buttons.addView(save);
+        left = new Button(this); right = new Button(this);
+        left.setAllCaps(false); right.setAllCaps(false);
+        left.setOnClickListener(v -> { if (step == Step.READY) finish(); else ready(); });
+        right.setOnClickListener(v -> { if (step == Step.READY) begin(); else save(); });
+        buttons.addView(left); buttons.addView(right);
         root.addView(buttons, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         setContentView(root);
         WindowInsetsController c = getWindow().getInsetsController();
@@ -63,15 +78,32 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             c.hide(WindowInsets.Type.systemBars());
         }
-        restart();
+        ready();
     }
 
-    private void restart() {
-        samples.clear(); model = null; dot = 0; got = 0; gx = -1;
-        since = SystemClock.uptimeMillis() + 1500;
-        msg = "Mira cada punto sin mover mucho la cabeza";
-        buttons.setVisibility(View.GONE);
+    private void ready() {
+        step = Step.READY;
+        learn.clear(); exam.clear(); model = null; gx = -1;
+        msg = "Buscando tu cara..."; sub = "Luz de frente y el celular quieto. Dura 1 minuto";
+        left.setText("Salir"); right.setText("Empezar");
+        buttons.setVisibility(View.VISIBLE);
         view.invalidate();
+    }
+
+    private void begin() {
+        buttons.setVisibility(View.GONE);
+        next(Step.DOTS, "Mira el centro de cada punto", "");
+    }
+
+    private void next(Step s, String m, String more) {
+        step = s; msg = m; sub = more; dot = got = 0;
+        since = last = SystemClock.uptimeMillis();
+        view.invalidate();
+    }
+
+    private void save() {
+        try { prefs.model(model); finish(); }
+        catch (IOException e) { Toast.makeText(this, "No se pudo guardar", Toast.LENGTH_LONG).show(); }
     }
 
     @Override protected void onStart() {
@@ -83,35 +115,100 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
 
     @Override protected void onStop() {
         tracker.close();
+        if (step != Step.DONE && step != Step.FIT) ready();
         super.onStop();
+    }
+
+    /** Curva suave que recorre toda la pantalla. */
+    private static float[] path(long ms) {
+        double t = Math.max(0, ms) / 1000.0;
+        return new float[]{(float) (.5 + .44 * Math.sin(2 * Math.PI * t / 13)), (float) (.5 + .45 * Math.sin(2 * Math.PI * t / 8.7))};
+    }
+
+    private float[] target(long now) {
+        if (step == Step.PURSUIT) return path(now - since - 1500);
+        return step == Step.EXAM ? EXAM[dot] : DOTS[dot];
     }
 
     @Override public void onFrame(Tracker.Frame f) {
         long now = SystemClock.uptimeMillis();
-        if (model != null) {
-            if (f.gaze != null) {
-                double[] o = model.predict(f.gaze);
-                gx = (float) fx.filter(o[0], f.t); gy = (float) fy.filter(o[1], f.t);
+        switch (step) {
+            case READY:
+                msg = !f.face ? "No veo tu cara. Prueba la otra camara si sigue asi" : f.closeness < 0.13 ? "Acercate mas al celular"
+                        : f.closeness > 0.42 ? "Alejate un poco" : "Listo, te veo bien";
+                break;
+            case DOTS: case EXAM:
+                if (!f.face) { since = now; break; }
+                if (f.gaze != null && f.t - since > SETTLE) {
+                    float[] d = target(now);
+                    boolean ex = step == Step.EXAM;
+                    (ex ? exam : learn).add(new GazeModel.Sample(f.gaze, d[0], d[1], dot));
+                    if (++got >= PER_DOT) {
+                        got = 0; since = now; dot++;
+                        if (!ex && dot == DOTS.length) next(Step.PURSUIT, "Sigue el punto con los ojos", "Mientras, gira poquito la cabeza a los lados");
+                        else if (ex && dot == EXAM.length) finishUp();
+                        else { msg = sub = ""; }
+                    }
+                }
+                break;
+            case PURSUIT: {
+                long at = f.t - LAG - since - 1500;
+                if (at > 4000) msg = sub = "";
+                if (!f.face) msg = "No veo tu cara";
+                if (f.gaze != null && at > 600) {
+                    float[] d = path(at);
+                    learn.add(new GazeModel.Sample(f.gaze, d[0], d[1], 13 + (int) (at / 1100)));
+                }
+                if (at > PURSUIT) next(Step.EXAM, "Ultimos 5 puntos: ahora te examino", "");
+                break;
             }
-        } else if (!f.face) {
-            msg = "No veo tu cara. Acomoda el celular";
-            since = now; // vuelve a dar tiempo de fijar la vista
-        } else {
-            if (dot > 0 || now > since) msg = "";
-            if (f.gaze != null && now - since > SETTLE) {
-                samples.add(new GazeModel.Sample(f.gaze, DOTS[dot][0], DOTS[dot][1], dot));
-                if (++got == PER_DOT) { got = 0; dot++; since = now; if (dot == DOTS.length) done(); }
-            }
+            case DONE:
+                if (f.gaze != null) {
+                    double[] o = model.predict(f.gaze);
+                    cursor.gaze(o[0] * view.getWidth() / cm[0], o[1] * view.getHeight() / cm[1], f.t);
+                    gx = (float) (cursor.x() * cm[0]); gy = (float) (cursor.y() * cm[1]);
+                }
+                break;
+            default:
         }
         view.invalidate();
     }
 
-    private void done() {
-        model = GazeModel.fit(samples, DOTS.length);
-        fx = new OneEuro(0.5, 1.5); fy = new OneEuro(0.5, 1.5);
-        double e = (model.errX + model.errY) / 2;
-        msg = "Error aproximado: " + Math.round(e * 100) + "% de la pantalla ("
-                + (e < 0.07 ? "bien" : e < 0.12 ? "regular" : "malo, mejor repite") + ")";
+    private static List<GazeModel.Sample> thin(List<GazeModel.Sample> s) {
+        if (s.size() <= MAX) return s;
+        List<GazeModel.Sample> o = new ArrayList<>();
+        for (int i = 0; i < MAX; i++) o.add(s.get((int) ((long) i * s.size() / MAX)));
+        return o;
+    }
+
+    private void finishUp() {
+        if (learn.size() < 120) { ready(); Toast.makeText(this, "Vi muy poco tus ojos. Repite con mas luz", Toast.LENGTH_LONG).show(); return; }
+        next(Step.FIT, "Aprendiendo...", "");
+        double w = view.getWidth() / cm[0], h = view.getHeight() / cm[1];
+        List<GazeModel.Sample> a = new ArrayList<>(learn), b = new ArrayList<>(exam);
+        new Thread(() -> {
+            GazeModel test = GazeModel.fit(thin(a));
+            // Error de examen: por punto, ya promediado como lo hace el cursor.
+            double e = 0;
+            for (int d = 0; d < EXAM.length; d++) {
+                double x = 0, y = 0; int n = 0;
+                for (GazeModel.Sample s : b) if (s.part == d) { double[] o = test.predict(s.f); x += o[0]; y += o[1]; n++; }
+                e += Math.hypot((x / n - EXAM[d][0]) * w, (y / n - EXAM[d][1]) * h) / EXAM.length;
+            }
+            for (GazeModel.Sample s : b) a.add(new GazeModel.Sample(s.f, s.x, s.y, 60 + s.part));
+            GazeModel m = GazeModel.fit(thin(a)).withError(e);
+            runOnUiThread(() -> done(m, w, h));
+        }).start();
+    }
+
+    private void done(GazeModel m, double w, double h) {
+        if (isDestroyed()) return;
+        model = m;
+        cursor = new GazeCursor(w, h, m.errCm);
+        step = Step.DONE;
+        msg = String.format(Locale.ROOT, "Error en el examen: %.1f cm (%s)", m.errCm, m.errCm < 1.3 ? "bien" : m.errCm < 2.2 ? "regular" : "malo, mejor repite");
+        sub = "El circulo verde es donde creo que ves";
+        left.setText("Repetir"); right.setText("Guardar");
         buttons.setVisibility(View.VISIBLE);
     }
 
@@ -120,22 +217,34 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
     private final class Dots extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float dp = getResources().getDisplayMetrics().density;
-        Dots() { super(CalibrationActivity.this); setBackgroundColor(Color.BLACK); }
+        Dots() { super(CalibrationActivity.this); setBackgroundColor(0xFF202428); }
 
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), h = getHeight();
-            if (model == null && dot < DOTS.length) {
-                float x = DOTS[dot][0] * w, y = DOTS[dot][1] * h, k = got / (float) PER_DOT;
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(0xFF4FC3F7); c.drawCircle(x, y, (24 - 14 * k) * dp, p);
-                p.setColor(Color.BLACK); c.drawCircle(x, y, 4 * dp, p);
+            long now = SystemClock.uptimeMillis();
+            p.setStyle(Paint.Style.FILL);
+            if (step == Step.DOTS || step == Step.EXAM || step == Step.PURSUIT) {
+                float[] d = target(now);
+                // Se encoge para atraer la vista al centro.
+                float k = step == Step.PURSUIT ? 1 : Math.min(1, (now - since) / (float) SETTLE);
+                p.setColor(step == Step.EXAM ? 0xFFFFB74D : 0xFF4FC3F7); c.drawCircle(d[0] * w, d[1] * h, (26 - 15 * k) * dp, p);
+                p.setColor(Color.BLACK); c.drawCircle(d[0] * w, d[1] * h, 3 * dp, p);
+                postInvalidateOnAnimation();
             } else if (gx >= 0) {
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4 * dp); p.setColor(0xFF81C784);
-                c.drawCircle(Math.max(0, Math.min(1, gx)) * w, Math.max(0, Math.min(1, gy)) * h, 24 * dp, p);
+                c.drawCircle(gx, gy, 24 * dp, p);
+                p.setStyle(Paint.Style.FILL);
             }
-            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setTextAlign(Paint.Align.CENTER); p.setTextSize(16 * dp);
-            c.drawText(msg, w / 2, h * 0.3f, p);
-            if (model != null) c.drawText("El circulo verde es donde creo que ves", w / 2, h * 0.3f + 26 * dp, p);
+            p.setColor(Color.WHITE); p.setTextAlign(Paint.Align.CENTER);
+            line(c, msg, 17, w, h * 0.36f);
+            line(c, sub, 14, w, h * 0.36f + 26 * dp);
+        }
+
+        private void line(Canvas c, String t, int sp, float w, float y) {
+            p.setTextSize(sp * dp);
+            float m = p.measureText(t);
+            if (m > w * 0.94f) p.setTextSize(sp * dp * w * 0.94f / m);
+            c.drawText(t, w / 2, y, p);
         }
     }
 }
