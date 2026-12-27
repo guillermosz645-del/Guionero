@@ -101,5 +101,5 @@ for n in nodes:
         if x in rn: n.input[k]=rn[x]
 g=H.make_graph(nodes,'gaze',[H.make_tensor_value_info(n,T.FLOAT,d) for _,n,d in inputs],[H.make_tensor_value_info('output',T.FLOAT,val[out].shape)],inits)
 m=H.make_model(g,opset_imports=[H.make_opsetid('',13)]); m.ir_version=8; onnx.checker.check_model(m); onnx.save(m,'raw.onnx')
-so=ort.SessionOptions(); so.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC; so.optimized_model_filepath='gaze.onnx'; ort.InferenceSession('raw.onnx',so)
+so=ort.SessionOptions(); so.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC; so.optimized_model_filepath='gaze.onnx'; ort.InferenceSession('raw.onnx',so); q=onnx.load('gaze.onnx'); [setattr(n,'name','n%d'%i) for i,n in enumerate(q.graph.node)]; onnx.save(q,'gaze.onnx')
 print([(n,d) for _,n,d in inputs],val[out].shape,len(onnx.load('gaze.onnx').graph.node),'nodos')
