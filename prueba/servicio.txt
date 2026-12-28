@@ -1,0 +1,9 @@
+  * ServiceRecord{f4fb252 u0 mx.guillermo.gestos/.ControlService}
+    intent={cmp=mx.guillermo.gestos/.ControlService}
+    infoAllowStartForeground=[callingPackage: android; callingUid: 1000; uidState: PER ; uidBFSL: [BFSL]; intent: Intent { cmp=mx.guillermo.gestos/.ControlService }; code:PROC_STATE_PERSISTENT; tempAllowListReason:<null>; targetSdkVersion:35; callerTargetSdkVersion:34; startForegroundCount:0; bindFromPackage:null: isBindService:true]
+    isForeground=true foregroundId=1 types=00000040 foregroundNoti=Notification(channel=control shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x62 color=0x00000000 actions=2 vis=PRIVATE)
+      intent={cmp=mx.guillermo.gestos/.ControlService}
+          ConnectionRecord{8dc46dd u0 CR FGSA CAPS mx.guillermo.gestos/.ControlService:@c217ab4 flags=0x2101001}
+      ConnectionRecord{8dc46dd u0 CR FGSA CAPS mx.guillermo.gestos/.ControlService:@c217ab4 flags=0x2101001}
+  * ConnectionRecord{8dc46dd u0 CR FGSA CAPS mx.guillermo.gestos/.ControlService:@c217ab4 flags=0x2101001}
+    binding=AppBindRecord{40e3370 mx.guillermo.gestos/.ControlService:system}
