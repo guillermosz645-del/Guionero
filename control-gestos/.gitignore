@@ -2,3 +2,4 @@ build/
 .gradle/
 *.task
 app/src/androidTest/assets/
+firma/
