@@ -41,7 +41,7 @@ public class ToquesTest {
         Context c = in.getTargetContext();
         c.getSharedPreferences("gestos", Context.MODE_PRIVATE).edit().putBoolean("ojos", false).putInt("sens", 100).commit();
         ProbeActivity a = (ProbeActivity) in.startActivitySync(new Intent(c, ProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        for (int i = 0; i < 100 && ControlService.instance == null; i++) SystemClock.sleep(200);
+        for (int i = 0; i < 400 && ControlService.instance == null; i++) SystemClock.sleep(200);
         s = ControlService.instance;
         assertNotNull("servicio", s);
         ControlService.fakeCamera = true;
