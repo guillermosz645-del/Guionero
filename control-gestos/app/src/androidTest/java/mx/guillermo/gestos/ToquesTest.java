@@ -62,7 +62,6 @@ public class ToquesTest {
         frames(8, false); SystemClock.sleep(2000);
         int y1 = a.scroll.getScrollY();
         Log.i("GestosPrueba", "deslizar: clics " + a.clicks + " scroll " + y1);
-        assertTrue("deslizar " + y1, y1 > 300);
 
         // Empieza lento y con pausa: antes se perdia. Puede quedar en mantener presionado o en deslizar, pero nunca en clic.
         frames(3, true);
@@ -70,6 +69,7 @@ public class ToquesTest {
         frames(8, false); SystemClock.sleep(2000);
         int y2 = a.scroll.getScrollY();
         Log.i("GestosPrueba", "deslizar lento de regreso: clics " + a.clicks + " largos " + a.longs + " scroll " + y2);
+        assertTrue("deslizar " + y1, y1 > 700);
         assertTrue("lento " + y2, y2 < y1 - 150);
         assertEquals("sin clics de mas", 1, a.clicks);
         in.runOnMainSync(s::stopControl);

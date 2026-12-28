@@ -10,6 +10,10 @@ import android.widget.ScrollView;
 public final class ProbeActivity extends Activity {
     int clicks, longs;
     ScrollView scroll;
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        android.util.Log.i("GestosPrueba", "toque " + android.view.MotionEvent.actionToString(e.getAction()) + " " + (int) e.getX() + "," + (int) e.getY() + " t" + (e.getEventTime() - e.getDownTime()) + " hist " + e.getHistorySize());
+        return super.dispatchTouchEvent(e);
+    }
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
         LinearLayout l = new LinearLayout(this);

@@ -247,7 +247,8 @@ public final class ControlService extends AccessibilityService implements Tracke
 
     @Override public void touchUp() {
         Recorder.event(now, "DEDO ARRIBA " + (int) tx + " " + (int) ty);
-        x = tx; y = ty;
+        // El cursor regresa a donde empezo, para poder deslizar otra vez sin reacomodarse.
+        x = ax; y = ay;
         history.clear(); times.clear();
         if (eyes && cursor != null) cursor.moveTo(x / cm[0], y / cm[1], now);
         // Si venias rapido, el ultimo tramo conserva esa velocidad para que la lista siga deslizandose.
