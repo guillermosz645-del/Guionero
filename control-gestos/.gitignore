@@ -3,3 +3,4 @@ build/
 *.task
 app/src/androidTest/assets/
 firma/
+# La firma vive en la cache del workflow, no en el repo.
