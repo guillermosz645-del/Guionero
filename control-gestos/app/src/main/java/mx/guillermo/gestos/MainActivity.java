@@ -9,6 +9,7 @@ import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import mx.guillermo.gestos.core.GazeModel;
@@ -17,6 +18,7 @@ public final class MainActivity extends Activity {
     private Prefs prefs;
     private LinearLayout box;
     private Button cam, acc, mode, cal, which, run;
+    private TextView sensText;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -35,21 +37,32 @@ public final class MainActivity extends Activity {
         which = button(() -> { prefs.camera(prefs.camera() == 0 ? 1 : 0); halt(); });
         cal = button(() -> { if (camera()) startActivity(new Intent(this, CalibrationActivity.class)); else toast("Primero da permiso de camara"); });
         run = button(this::toggle);
+        sensText = text("", 15);
+        SeekBar bar = new SeekBar(this);
+        bar.setMin(40); bar.setMax(250); bar.setProgress((int) Math.round(prefs.sens() * 100));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int v, boolean user) { if (user) { prefs.sens(v); refresh(); } }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) { halt(); refresh(); }
+        });
+        box.addView(bar);
+        button(() -> { if (ready()) startActivity(new Intent(this, TestActivity.class)); }).setText("Grabar una prueba para mejorar");
         text("Gestos con la mano\n"
                 + "• Con ojos: mira la zona y mueve la mano para afinar el cursor\n• Pulgar con indice: clic\n"
-                + "• Igual, sin soltar: mantener presionado\n"
+                + "• Igual, sin soltar: mantener presionado (y luego puedes arrastrar)\n"
                 + "• Igual, moviendo la mano: deslizar\n"
                 + "• Pulgar con medio: atras\n"
-                + "• Pulgar con anular: inicio\n\n"
-                + "Para parar: boton Detener en la notificacion.\n"
+                + "• Pulgar con anular: inicio\n• Puno cerrado: pausa el cursor para reacomodar la mano\n\n"
+                + "Para parar: boton Detener en la notificacion. Si algo falla usando el celular, toca ahi Guardar lo ultimo.\n"
                 + "Deten el control antes de abrir el banco o escribir contrasenas.", 16);
         setContentView(s);
     }
 
-    private void text(String t, int sp) {
+    private TextView text(String t, int sp) {
         TextView v = new TextView(this);
         v.setText(t); v.setTextSize(sp); v.setPadding(0, 16, 0, 24);
         box.addView(v);
+        return v;
     }
     private Button button(Runnable r) {
         Button b = new Button(this);
@@ -64,16 +77,21 @@ public final class MainActivity extends Activity {
 
     private void toggle() {
         ControlService s = ControlService.instance;
-        if (!camera()) toast("Primero da permiso de camara");
-        else if (s == null) toast("Primero activa Control Gestos en Accesibilidad");
-        else if (s.running()) s.stopControl();
-        else if (prefs.eyes() && prefs.model() == null) toast("Primero calibra tus ojos");
-        else s.startControl();
+        if (s != null && s.running()) s.stopControl();
+        else if (ready()) s.startControl();
+    }
+
+    private boolean ready() {
+        String m = !camera() ? "Primero da permiso de camara" : ControlService.instance == null ? "Primero activa Control Gestos en Accesibilidad"
+                : prefs.eyes() && prefs.model() == null ? "Primero calibra tus ojos" : null;
+        if (m != null) toast(m);
+        return m == null;
     }
 
     private void refresh() {
         ControlService s = ControlService.instance;
         GazeModel m = prefs.model();
+        sensText.setText("Sensibilidad de la mano: " + Math.round(prefs.sens() * 100) + "%");
         cam.setText(camera() ? "1. Camara: lista" : "1. Dar permiso de camara");
         acc.setText(s != null ? "2. Accesibilidad: activa" : "2. Activar en Accesibilidad");
         mode.setText("Cursor con: " + (prefs.eyes() ? "ojos" : "mano") + " (cambiar)");

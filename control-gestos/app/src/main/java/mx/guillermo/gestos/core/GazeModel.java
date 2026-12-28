@@ -25,6 +25,9 @@ public final class GazeModel {
     private final double[][] a, w; // muestras normalizadas y sus pesos [n][2]
     /** Error medido en puntos que no se usaron para aprender, en cm. */
     public final double errCm;
+    /** Error al adivinar tramos que no vio, como fraccion de pantalla. */
+    public double cv;
+    private double[] resid;
 
     private GazeModel(int[] dims, double[] mean, double[] scale, double[] bias, double[][] a, double[][] w, double errCm) {
         this.dims = dims; this.mean = mean; this.scale = scale; this.bias = bias; this.a = a; this.w = w; this.errCm = errCm;
@@ -45,7 +48,18 @@ public final class GazeModel {
         return z;
     }
 
+    /** Ajusta, quita las muestras raras (parpadeos, miradas que se escaparon) y vuelve a ajustar. */
     public static GazeModel fit(List<Sample> all) {
+        GazeModel m = fitOnce(all);
+        double[] s = m.resid.clone();
+        java.util.Arrays.sort(s);
+        double lim = Math.max(2.5 * s[s.length / 2], s[(int) (s.length * 0.8)]);
+        List<Sample> good = new java.util.ArrayList<>();
+        for (int i = 0; i < s.length; i++) if (m.resid[i] <= lim) good.add(all.get(i));
+        return good.size() == all.size() ? m : fitOnce(good);
+    }
+
+    private static GazeModel fitOnce(List<Sample> all) {
         int[] dims = new int[all.get(0).f.length];
         int n = all.size(), d = 0;
         for (int i = 0; i < dims.length; i++) d += dims[i] = all.get(0).f[i].length;
@@ -61,8 +75,10 @@ public final class GazeModel {
 
         // Se elige la suavidad que mejor adivina tramos completos que no vio.
         double best = Double.MAX_VALUE, lambda = 0.03;
+        double[] resid = new double[n];
         for (double l : LAMBDAS) {
             double e = 0;
+            double[] res = new double[n];
             for (int fold = 0; fold < 6; fold++) {
                 int c = 0;
                 int[] in = new int[n];
@@ -73,15 +89,17 @@ public final class GazeModel {
                 for (int i = 0; i < n; i++) if (all.get(i).part % 6 == fold) {
                     double x = b[0], y = b[1];
                     for (int j = 0; j < c; j++) { x += g[i][in[j]] * w[j][0]; y += g[i][in[j]] * w[j][1]; }
-                    e += Math.hypot(x - all.get(i).x, y - all.get(i).y);
+                    e += res[i] = Math.hypot(x - all.get(i).x, y - all.get(i).y);
                 }
             }
-            if (e < best) { best = e; lambda = l; }
+            if (e < best) { best = e; lambda = l; resid = res; }
         }
         int[] in = new int[n];
         for (int i = 0; i < n; i++) in[i] = i;
         double[][] w = solve(g, in, n, all, lambda, m.bias);
-        return new GazeModel(dims, mean, sc, m.bias, m.a, w, 0);
+        GazeModel o = new GazeModel(dims, mean, sc, m.bias, m.a, w, 0);
+        o.cv = best / n; o.resid = resid;
+        return o;
     }
 
     /** Resuelve (K + lambda I) w = y con Cholesky. */

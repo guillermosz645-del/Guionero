@@ -33,14 +33,24 @@ final class Prefs {
     int camera() { return p.getInt("camara", 0); }
     void camera(int v) { p.edit().putInt("camara", v).apply(); }
 
-    /** Pixeles por centimetro {x, y}. */
+    /** Pixeles por centimetro {x, y} de la pantalla que esta en uso. */
     double[] perCm() {
         DisplayMetrics m = ctx.getResources().getDisplayMetrics();
-        return new double[]{Math.max(60, m.xdpi) / 2.54, Math.max(60, m.ydpi) / 2.54};
+        double x = m.xdpi / 2.54, y = m.ydpi / 2.54;
+        Rect r = screen();
+        double diag = Math.hypot(r.width() / x, r.height() / y);
+        // Si el sistema da un tamano imposible para un celular se usa la densidad nominal.
+        if (!(diag > 11 && diag < 26) || Math.abs(x / y - 1) > 0.15) x = y = m.densityDpi / 2.54;
+        return new double[]{x, y};
     }
+    /** Sensibilidad de la mano, 1 = normal. */
+    double sens() { return p.getInt("sens", 100) / 100.0; }
+    void sens(int v) { p.edit().putInt("sens", v).apply(); }
 
     private String key() { Rect r = screen(); return "modelo_" + r.width() + "x" + r.height() + "_" + camera(); }
     private File file() { return new File(ctx.getFilesDir(), key() + ".bin"); }
+    /** Muestras de la calibracion, para poder analizarla despues. */
+    File samples() { return new File(ctx.getFilesDir(), key() + ".txt"); }
     boolean calibrated() { return file().exists(); }
     GazeModel model() {
         if (!calibrated()) return null;

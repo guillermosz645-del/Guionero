@@ -34,9 +34,12 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
     private static final long SETTLE = 900, PURSUIT = 26000;
     /** Lo que tardan el ojo en seguir el punto y la camara en entregar la imagen. */
     private static final long LAG = 170;
+    private static final long[] LAGS = {80, 170, 260, 350};
     private enum Step { READY, DOTS, PURSUIT, EXAM, FIT, DONE }
 
     private final List<GazeModel.Sample> learn = new ArrayList<>(), exam = new ArrayList<>();
+    /** Instante de cada muestra del recorrido, contado sin retraso. */
+    private final List<Long> times = new ArrayList<>();
     private Prefs prefs;
     private Tracker tracker;
     private Dots view;
@@ -49,6 +52,7 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
     private int dot, got;
     private long since, last;
     private String msg = "", sub = "";
+    private volatile String dump = "";
     private float gx = -1, gy;
 
     @Override protected void onCreate(Bundle b) {
@@ -83,7 +87,7 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
 
     private void ready() {
         step = Step.READY;
-        learn.clear(); exam.clear(); model = null; gx = -1;
+        learn.clear(); exam.clear(); times.clear(); model = null; gx = -1;
         msg = "Buscando tu cara..."; sub = "Luz de frente y el celular quieto. Dura 1 minuto";
         left.setText("Salir"); right.setText("Empezar");
         buttons.setVisibility(View.VISIBLE);
@@ -102,7 +106,11 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
     }
 
     private void save() {
-        try { prefs.model(model); finish(); }
+        try {
+            prefs.model(model);
+            java.nio.file.Files.write(prefs.samples().toPath(), dump.getBytes());
+            finish();
+        }
         catch (IOException e) { Toast.makeText(this, "No se pudo guardar", Toast.LENGTH_LONG).show(); }
     }
 
@@ -158,6 +166,7 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
                 if (f.gaze != null && at > 600) {
                     float[] d = path(at);
                     learn.add(new GazeModel.Sample(f.gaze, d[0], d[1], 13 + (int) (at / 1100)));
+                    times.add(at + LAG);
                 }
                 if (at > PURSUIT) next(Step.EXAM, "Ultimos 5 puntos: ahora te examino", "");
                 break;
@@ -185,9 +194,22 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
         if (learn.size() < 120) { ready(); Toast.makeText(this, "Vi muy poco tus ojos. Repite con mas luz", Toast.LENGTH_LONG).show(); return; }
         next(Step.FIT, "Aprendiendo...", "");
         double w = view.getWidth() / cm[0], h = view.getHeight() / cm[1];
-        List<GazeModel.Sample> a = new ArrayList<>(learn), b = new ArrayList<>(exam);
+        List<GazeModel.Sample> fixed = new ArrayList<>(learn.subList(0, learn.size() - times.size())),
+                moving = new ArrayList<>(learn.subList(learn.size() - times.size(), learn.size())), b = new ArrayList<>(exam);
+        List<Long> at = new ArrayList<>(times);
         new Thread(() -> {
-            GazeModel test = GazeModel.fit(thin(a));
+            // Prueba cuanto tarda tu ojo mas la camara y se queda con lo que mejor cuadra.
+            GazeModel test = null;
+            List<GazeModel.Sample> a = null;
+            for (long lag : LAGS) {
+                List<GazeModel.Sample> s = new ArrayList<>(fixed);
+                for (int i = 0; i < moving.size(); i++) {
+                    float[] d = path(at.get(i) - lag);
+                    s.add(new GazeModel.Sample(moving.get(i).f, d[0], d[1], moving.get(i).part));
+                }
+                GazeModel g = GazeModel.fit(thin(s));
+                if (test == null || g.cv < test.cv) { test = g; a = s; }
+            }
             // Error de examen: por punto, ya promediado como lo hace el cursor.
             double e = 0;
             for (int d = 0; d < EXAM.length; d++) {
@@ -197,6 +219,9 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
             }
             for (GazeModel.Sample s : b) a.add(new GazeModel.Sample(s.f, s.x, s.y, 60 + s.part));
             GazeModel m = GazeModel.fit(thin(a)).withError(e);
+            StringBuilder t = new StringBuilder();
+            for (GazeModel.Sample s : a) { t.append(String.format(Locale.ROOT, "C;%d;%.4f %.4f;", s.part, s.x, s.y)); Recorder.features(t, s.f); t.append('\n'); }
+            dump = t.toString();
             runOnUiThread(() -> done(m, w, h));
         }).start();
     }
@@ -207,7 +232,7 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
         cursor = new GazeCursor(w, h, m.errCm);
         step = Step.DONE;
         msg = String.format(Locale.ROOT, "Error en el examen: %.1f cm (%s)", m.errCm, m.errCm < 1.3 ? "bien" : m.errCm < 2.2 ? "regular" : "malo, mejor repite");
-        sub = "El circulo verde es donde creo que ves";
+        sub = "Ve de un lado a otro: el circulo debe seguirte y quedarse quieto";
         left.setText("Repetir"); right.setText("Guardar");
         buttons.setVisibility(View.VISIBLE);
     }
@@ -233,6 +258,10 @@ public final class CalibrationActivity extends Activity implements Tracker.Liste
             } else if (gx >= 0) {
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4 * dp); p.setColor(0xFF81C784);
                 c.drawCircle(gx, gy, 24 * dp, p);
+                // La zona que distingue: mientras veas adentro, el cursor no se mueve.
+                p.setStrokeWidth(dp); p.setColor(0x6681C784);
+                float zx = (float) (cursor.zoneX() * cm[0]), zy = (float) (cursor.zoneY() * cm[1]);
+                c.drawRect(gx - zx, gy - zy, gx + zx, gy + zy, p);
                 p.setStyle(Paint.Style.FILL);
             }
             p.setColor(Color.WHITE); p.setTextAlign(Paint.Align.CENTER);

@@ -1,81 +1,77 @@
 package mx.guillermo.gestos.core;
 
+import java.util.ArrayDeque;
 import java.util.Arrays;
 
-/** Los ojos llevan el cursor a la zona y la mano lo afina. Todo en centimetros de pantalla. */
+/**
+ * Los ojos llevan el cursor a la zona y ahi se queda completamente quieto; la mano lo afina.
+ * Solo brinca si dejas de ver esa zona. El tamano de la zona sale del error de tu calibracion y de tu pantalla.
+ */
 public final class GazeCursor {
-    private static final int WIN = 7;
-    private static final long JUMP_MS = 120, FINE_MS = 1500;
-    /** Centimetros que avanza el cursor por cada palma que mueves la mano. */
-    private static final double HAND_GAIN = 3.0;
+    private static final long WINDOW = 450, LEAVE = 260, SETTLE = 350, HAND_LOCK = 900;
 
-    private final double w, h, jump;
-    private final double[] gx = new double[WIN], gy = new double[WIN];
-    private int n;
-    private double cx, cy, dx, dy, ox, oy, mx, my;
+    private final double w, h, bx, by;
+    private final ArrayDeque<double[]> q = new ArrayDeque<>();
+    private double cx, cy, ox, oy, mx, my;
+    private long away = -1, jumped = -10000, lock;
     private boolean has;
-    private long away = -1, fineUntil;
-    private final OneEuro hx = new OneEuro(1.5, 0.8), hy = new OneEuro(1.5, 0.8);
-    private double lastHx, lastHy, moved;
-    private boolean hand;
 
     /** err: error de la calibracion en cm. */
     public GazeCursor(double wCm, double hCm, double err) {
         w = wCm; h = hCm;
-        jump = Math.max(1.3, Math.min(2.8, 1.5 * err));
+        double b = Math.max(1.0, 1.6 * err);
+        // La zona nunca es tan grande que no puedas salir de ella.
+        bx = Math.min(b, 0.32 * w); by = Math.min(b, 0.25 * h);
         cx = w / 2; cy = h / 2;
     }
 
-    private static double median(double[] v, int n) {
-        double[] s = Arrays.copyOf(v, n);
-        Arrays.sort(s);
-        return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+    private double median(int i, long from) {
+        double[] v = new double[q.size()];
+        int n = 0;
+        for (double[] s : q) if (s[2] >= from) v[n++] = s[i];
+        if (n == 0) return i == 0 ? mx : my;
+        Arrays.sort(v, 0, n);
+        return n % 2 == 1 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
     }
     private static double cl(double v, double m) { return Math.max(0, Math.min(m, v)); }
+    private boolean outside(double x, double y) { return Math.abs(cl(x, w) - cx) > bx || Math.abs(cl(y, h) - cy) > by; }
 
     public void gaze(double x, double y, long t) {
-        int i = n % WIN;
-        gx[i] = x + ox; gy[i] = y + oy; n++;
-        int c = Math.min(n, WIN);
-        mx = median(gx, c); my = median(gy, c);
-        if (!has) { cx = mx; cy = my; has = true; return; }
-        double d = Math.hypot(mx - cx, my - cy), lim = t < fineUntil ? jump * 1.8 : jump;
-        if (d > lim) {
-            if (away < 0) away = t;
-            if (t - away >= JUMP_MS) { cx = mx; cy = my; dx = dy = 0; away = -1; fineUntil = 0; }
-        } else {
-            away = -1;
-            // Mientras afinas con la mano los ojos no mueven el cursor.
-            if (t >= fineUntil) { cx += 0.06 * (mx - cx); cy += 0.06 * (my - cy); }
+        q.add(new double[]{x + ox, y + oy, t});
+        while (t - q.peek()[2] > WINDOW) q.poll();
+        mx = median(0, 0); my = median(1, 0);
+        if (!has) { has = q.size() >= 5; if (has) { cx = cl(mx, w); cy = cl(my, h); } return; }
+        if (t < lock) { away = -1; return; }
+        if (t - jumped < SETTLE) {
+            // Recien llegado: termina de acomodarse con lo que ha visto desde que brinco y luego se congela.
+            cx = cl(median(0, jumped - LEAVE), w); cy = cl(median(1, jumped - LEAVE), h);
+            return;
         }
+        // Cuenta como salida solo si la mayoria de lo reciente cae fuera.
+        double rx = median(0, t - LEAVE), ry = median(1, t - LEAVE);
+        if (!outside(rx, ry)) { away = -1; return; }
+        if (away < 0) away = t;
+        if (t - away >= LEAVE) { cx = cl(rx, w); cy = cl(ry, h); jumped = t; away = -1; }
     }
 
-    /** Posicion de la mano medida en palmas, o NaN si no se ve. */
-    public void hand(double x, double y, long t) {
-        if (Double.isNaN(x)) { hand = false; hx.reset(); hy.reset(); return; }
-        double px = hx.filter(x, t), py = hy.filter(y, t);
-        if (hand) {
-            double mvx = px - lastHx, mvy = py - lastHy, v = Math.hypot(mvx, mvy);
-            moved = 0.8 * moved + v;
-            // Temblor y mano quieta no cuentan.
-            if (moved > 0.05) {
-                dx = cl(cx + dx + mvx * HAND_GAIN, w) - cx;
-                dy = cl(cy + dy + mvy * HAND_GAIN, h) - cy;
-                fineUntil = t + FINE_MS;
-            }
-        }
-        lastHx = px; lastHy = py; hand = true;
+    /** Movimiento de la mano ya convertido a cm de pantalla. */
+    public void nudge(double dx, double dy, double handSpeed, long t) {
+        cx = cl(cx + dx, w); cy = cl(cy + dy, h);
+        if (handSpeed > 2) { lock = t + HAND_LOCK; jumped = -10000; }
     }
+
+    public void moveTo(double x, double y, long t) { cx = cl(x, w); cy = cl(y, h); lock = t + HAND_LOCK; }
 
     /** Al hacer clic se supone que veias el cursor: con eso se corrige poco a poco la calibracion. */
     public void clicked(double x, double y) {
-        double ex = x - mx, ey = y - my, e = Math.hypot(ex, ey);
-        if (!has || e > 2.2 * jump) return;
-        ox = Math.max(-3, Math.min(3, ox + 0.3 * ex));
-        oy = Math.max(-3, Math.min(3, oy + 0.3 * ey));
+        double ex = x - mx, ey = y - my;
+        if (!has || Math.abs(ex) > 2 * bx || Math.abs(ey) > 2 * by) return;
+        ox = Math.max(-3, Math.min(3, ox + 0.35 * ex));
+        oy = Math.max(-3, Math.min(3, oy + 0.35 * ey));
     }
 
-    public boolean fine(long t) { return t < fineUntil; }
-    public double x() { return cl(cx + dx, w); }
-    public double y() { return cl(cy + dy, h); }
+    public double x() { return cx; }
+    public double y() { return cy; }
+    public double zoneX() { return bx; }
+    public double zoneY() { return by; }
 }

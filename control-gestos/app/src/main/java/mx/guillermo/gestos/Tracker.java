@@ -23,11 +23,13 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.tasks.components.containers.Landmark;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker;
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -42,6 +44,8 @@ final class Tracker implements LifecycleOwner {
         double closeness; // que tan cerca esta la cara
         double[][] gaze; // null si no hay cara o parpadeas
         float[][] hand;  // null si no hay mano
+        float[][] world; // la misma mano en metros
+        long ms;         // lo que tardo el analisis
     }
     interface Listener { void onFrame(Frame f); void onError(String msg); }
 
@@ -78,7 +82,7 @@ final class Tracker implements LifecycleOwner {
                 if (useHand) hands = HandLandmarker.createFromOptions(ctx, HandLandmarker.HandLandmarkerOptions.builder()
                         .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
                         .setRunningMode(RunningMode.VIDEO).setNumHands(1)
-                        .setMinHandDetectionConfidence(0.6f).setMinTrackingConfidence(0.6f).build());
+                        .setMinHandDetectionConfidence(0.5f).setMinTrackingConfidence(0.5f).build());
                 if (useFace) net = new GazeNet(ctx);
             } catch (Exception e) { fail("No cargo el modelo", e); }
         });
@@ -134,9 +138,18 @@ final class Tracker implements LifecycleOwner {
                     if (d != null) f.gaze = new double[][]{d, GazeFeatures.summary(p, f.w, f.h), GazeFeatures.eyes(p), GazeFeatures.head(p, f.w, f.h)};
                 }
             }
-            if (hands != null) f.hand = points(hands.detectForVideo(mp, f.t).landmarks(), f.w, f.h);
-            // Espejo: tu derecha es la derecha de la pantalla.
-            if (f.hand != null) for (float[] q : f.hand) q[0] = f.w - q[0];
+            if (hands != null) {
+                HandLandmarkerResult r = hands.detectForVideo(mp, f.t);
+                f.hand = points(r.landmarks(), f.w, f.h);
+                if (f.hand != null && !r.worldLandmarks().isEmpty()) {
+                    List<Landmark> l = r.worldLandmarks().get(0);
+                    f.world = new float[l.size()][];
+                    // Espejo: tu derecha es la derecha de la pantalla.
+                    for (int i = 0; i < f.world.length; i++) f.world[i] = new float[]{-l.get(i).x(), l.get(i).y(), l.get(i).z()};
+                }
+                if (f.hand != null) for (float[] q : f.hand) q[0] = f.w - q[0];
+            }
+            f.ms = android.os.SystemClock.uptimeMillis() - now;
             main.post(() -> { if (!closed) out.onFrame(f); });
         } catch (Exception e) { fail("Fallo el analisis", e); }
     }

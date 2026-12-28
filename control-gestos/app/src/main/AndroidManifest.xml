@@ -19,6 +19,8 @@
         </activity>
         <activity android:name=".CalibrationActivity" android:exported="false" android:screenOrientation="locked"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+        <activity android:name=".TestActivity" android:exported="false" android:screenOrientation="locked" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
         <service android:name=".ControlService" android:exported="false"
             android:foregroundServiceType="camera"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
