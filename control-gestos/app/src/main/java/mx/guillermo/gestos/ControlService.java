@@ -55,7 +55,7 @@ public final class ControlService extends AccessibilityService implements Tracke
     private final ArrayDeque<Long> times = new ArrayDeque<>();
 
     private StrokeDescription stroke;
-    private boolean ending;
+    private boolean ending, jig;
     private float lx, ly, tx, ty;
     private final ArrayDeque<float[]> trail = new ArrayDeque<>();
     private long now;
@@ -268,6 +268,8 @@ public final class ControlService extends AccessibilityService implements Tracke
             @Override public void onCompleted(GestureDescription g) {
                 if (!s.willContinue()) { stroke = null; return; }
                 float nx = tx, ny = ty;
+                // Android cancela un tramo sin movimiento: con el dedo quieto se mueve 1 pixel de ida y vuelta.
+                if (!ending && Math.abs(nx - lx) < 1 && Math.abs(ny - ly) < 1) { nx = lx; jig = !jig; ny = ly + (jig ? 1 : -1); }
                 StrokeDescription next = s.continueStroke(path(lx, ly, nx, ny), 0, ending ? END_MS : 30, !ending);
                 lx = nx; ly = ny;
                 send(next);

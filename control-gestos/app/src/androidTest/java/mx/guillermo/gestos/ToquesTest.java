@@ -56,6 +56,8 @@ public class ToquesTest {
         frames(45, true); frames(8, false); SystemClock.sleep(800);
         Log.i("GestosPrueba", "mantener: clics " + a.clicks + " largos " + a.longs + " scroll " + a.scroll.getScrollY());
         assertEquals("mantener", 1, a.longs);
+        assertEquals("el dedo se levanto", 2, a.ups);
+        assertEquals("nada cancelado", 0, a.cancels);
 
         frames(3, true);
         for (int i = 0; i < 14; i++) { hy -= 0.35; frame(true); }
@@ -72,6 +74,7 @@ public class ToquesTest {
         assertTrue("deslizar " + y1, y1 > 700);
         assertTrue("lento " + y2, y2 < y1 - 150);
         assertEquals("sin clics de mas", 1, a.clicks);
+        assertEquals("nada cancelado", 0, a.cancels);
         in.runOnMainSync(s::stopControl);
         ControlService.fakeCamera = false;
     }
